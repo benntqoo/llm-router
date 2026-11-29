@@ -154,6 +154,8 @@
 | 1 | `docs/reviews/2026-11-29-kimi-price-verify.md` | 本文件（新增） |
 | 2 | `docs/planning/02-technical-design.md` | §8.3 牌价来源表 `kimi` 行（换成**可实抓**入口 + 复核结论）；§8.3 已知限制新增「缓存写入 TTL 档」条；§13 **v0.39** |
 | 3 | `src-tauri/src/store/price.rs` | **仅注释**：`DEFAULT_PRICES` 上方的「核验来源」注释里 `kimi` 那行指向可实抓的官方页（**零行为改动**，不触发迁移） |
+| 4 | `.minimax/skills/vendor-official-model-catalog/SKILL.md` | 项目技能补 Kimi 的可抓入口 + 「抓厂商定价页的通用顺序」+ 缓存写入 TTL 档与「官方两页自相矛盾」两个坑 |
+| 5 | `HANDOFF.md` | §3 文档索引加本留档；§4.3 同步；§8 账本 **#23 划 ✅** + **新增 #24**（🔴） |
 
 > **本轮零产品行为改动、零 schema 改动、零迁移** —— 预填值与官方一致（§1）→ 没有任何东西需要改。
 
