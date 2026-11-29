@@ -294,6 +294,73 @@ M4 中 WorkBuddy 存在协议不确定性（T22 抓包），允许降级交付�
   - **完成状态（2026-11-29）**：✅ **验收通过**——**10 条判据逐条实测全绿**；**本卡最大未决风险（Tauri IPC 参数名 camelCase 映射）已双重钉死**：① **源码实证**（`tauri-macros` 2.7.6 用 `heck` 0.5 的 `to_lower_camel_case`；编译 heck 真实源码跑出 **`input_per_1m` → `inputPer1m`**，**不是** `inputPer1M`）② **运行时正反证**（真机 WebView 内 camelCase 调用**成功**、snake_case 调用**被拒**：`missing required key promptTokens`）；**新增「IPC 调用约定」口径进 02 §8.3.1**（入参 camelCase / 返回体 snake_case，两条规则不一样）；**真机操作通道 = WebView2 CDP**（本机鼠标被屏蔽、盲 Tab 计数会错位 → 改走 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222` 精确驱动真实 UI，点的是真按钮、走真 `invoke`）；**改价 → 历史成本重算 → 用量统计面板跟上**整条链路实测通过（新增 `copilot/gpt-4o-mini-2024-07-18` → 回执「已重算 15 行历史成本。」→ 落库 14 行 `cost_micros` 由 NULL 变非 NULL → 用量统计「未配牌价行数」15 → 1，**实测延迟 1757 ms**）；**删价 → 历史成本回 NULL（未知，不是 ¥0）** 实测通过；**副作用零**（验收用的一次性探针行全部删除 → 库与 UI 回到操作前状态：`price` 48 行、成本全 NULL、schema v9）；回归前端 **86/86** + Rust **544/0/4** + build 42 modules / gzip 72.42 kB；留档 `docs/reviews/T28-price-table-ui.md`；口径 02 **§8.3.1** + **§6.7** + §13 **v0.41**。
   - **已知限制（随卡记录）**：① 面板显示的是**库里的**行——**真机库已于 2026-11-29 跑完迁移 v9**（`--checkin-once` 触发；`price` 47 → **48** 行、`dashscope/qwen3.7-plus` 与 `glm/glm-5.3-flashx` 已补播、旧 `glm-5.3-flash-x` 已清），账本 **#26 同步闭环**；② 列表按 provider 分组 + 可搜索，**不做分页**（几十行量级）；③ 改价**立即**触发该 provider 的历史重算（后端同步执行，无进度条）→ 数据量大时会有一次可见等待；④ **改价的回执是即时的，但同组「用量统计」面板每 5 s 轮询刷新** → 成本数字最多晚 **≤5 s** 跟上（实测 1757 ms），要立刻看到点「刷新」。
 
+**T29 缓存写入分档计价（通用两档写价）** `1d` · 依赖 T13 T14 T28 · 账本 #25
+- 目标：把「缓存写入」从**按输入价一档**升级为**按 TTL 分两档精确计价**（`cache_write_5m` / `cache_write_1h`），
+  让 Kimi 客户端显式传 `prompt_cache_options.ttl="1h"` 时的成本**不再低估约一半**。
+- **开卡依据（2026-11-29）**：账本 **#25** 的重开触发线 **②「#17 价目表编辑 UI 开卡」已命中**（#17 当日闭环）→
+  本项由 🟡 升为 🔴。**方案已由头头预先裁决**（提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` §8 Q2）：
+  按「**通用两档写价**」表达（**不做** Kimi 专用最小改动），**不重复裁决**。
+- **现状盘点（2026-11-29 实查）**：
+  ① **价目表只有三档** —— `price` 表 = `input_per_1m` / `output_per_1m` / `cache_read_per_1m`（`store/schema.rs:193-197`），
+  **无缓存写档** → 缓存写入按输入价计；
+  ② **换算公式只扣缓存命中** —— `billable_input = prompt_tokens - cache_read`（`store/price.rs:418`），
+  写入按 `cache_write × input` 单独加（`:422`）；**Kimi 的 `prompt_tokens` 含缓存读写**（官方：三者和 = 总输入）；
+  ③ **采集缺口** —— 网关只认 Anthropic 的 `cache_creation_input_tokens`（`gateway/usage.rs:125`），
+  Kimi（OpenAI 协议）的 `usage.prompt_tokens_details.cache_write_tokens` **采不到**；
+  ④ **落库只有写入总数** —— `usage_log.cache_write_tokens`（`store/schema.rs:121`），**无 5m / 1h 拆分**；
+  ⑤ **上游响应头已在作用域内** —— `outbound.rs:40` + `fallback.rs:490/514`（流式 / 非流式两条路径）→
+  `Msh-Usage-Cache-Write-Tokens-5m/1h` 不需要新传输机制；
+  ⑥ **入站 body 原样保留** —— `inbound/openai.rs:45` 的 `ChatRequest.raw` 能读到 `prompt_cache_options.ttl`（R-8 透传）；
+  ⑦ **前端已有价目表 UI**（T28）→ 本卡**必须同时改 UI**，否则新价算出来用户仍改不了；
+  ⑧ **迁移** —— `MIGRATIONS` 现为 v1–v9（`store/migrations.rs:33`）→ 本卡 = **迁移 v10**。
+  **官方事实基线**（两个官方页面互证）见提案 §1.1。
+- **卡片补全（2026-11-29，待头头批准开卡）**：口径见 02 **§8.3**（换算公式 + 价目表形状 + 已知限制）、§13 版本；提案与裁决 `docs/reviews/proposal-kimi-cache-write-pricing.md`。
+  - **四个实现口径**（按头头预先裁决 + 提案 §3 的三个陷阱）：
+    ① **价目表加两列，沿用既有空值语义** —— `cache_write_5m_per_1m` / `cache_write_1h_per_1m`
+      （`NULL` ≡ 0 = 该档不计费，与现有三档一致）；**通用两档**，不绑死 Kimi。
+      **前端 IPC 键名按 02 §8.3.1「IPC 调用约定」** → `cache_write_5m_per_1m` → **`cacheWrite5mPer1m`**、`cache_write_1h_per_1m` → **`cacheWrite1hPer1m`**。
+    ② **公式必须同时改，否则双计**（提案陷阱 1）—— 可计费输入要**扣掉写入**：
+      `prompt_tokens - cache_read - (写入是否已含在 prompt_tokens ? 写入总数 : 0)`。
+      「是否已含」**由来源字段决定，不做 provider 特判**：来自 `prompt_tokens_details.cache_write_tokens`（OpenAI 语义）→ **已含** → 扣；
+      来自 `cache_creation_input_tokens`（Anthropic Messages 语义）→ **不含** → 不扣
+      → 用一个显式标记（如 `cache_write_in_prompt: bool`）承载。
+      **v1 全是 OpenAI 协议出站**，但标记必须留对，否则 v2 接 Anthropic 会算错。
+    ③ **历史行迁移语义：老值一律归 5m 档**（提案陷阱 2）—— 老行本来就是按输入价算的写入，
+      归 5m 档（写入价 = 输入价）→ **迁移前后 `cost_micros` 完全不变**，历史行**不需要重算**、账目连续。
+      归 1h 档或丢弃都会让老行成本跳变 → 一律不做。
+    ④ **TTL 档来源优先级固定**（提案陷阱 3）—— **上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 优先**（权威且能拆档）
+      → 缺失时回退**入站声明的 `prompt_cache_options.ttl`** → 两者都缺按 **5m**（官方默认）。
+  - **产出**：
+    1. **后端 schema + 迁移 v10** —— `price` 加两列、`usage_log` 加两列（`cache_write_5m_tokens` / `cache_write_1h_tokens`）；
+       **老行 `cache_write_tokens` 归 5m 档**（保持历史成本不变）；**`INSERT OR IGNORE` 补播 3 行 Kimi 写档**（不覆盖用户改过的价，沿用 v9 口径）；up / down 对称。
+    2. **后端采集** —— `gateway/usage.rs` 解析 `prompt_tokens_details.cache_write_tokens` / `input_tokens_details.cache_write_tokens`
+       + 加「写入是否已含在 prompt_tokens」标记；`gateway/fallback.rs` 把上游响应头传进用量采集（流式 + 非流式两条路径）；
+       `gateway/inbound/openai.rs` 读入站 `prompt_cache_options.ttl`（兜底）。
+    3. **后端换算** —— `store/price.rs`：`PriceEntry` 加两字段、`compute_cost_micros` 按口径②改公式、`DEFAULT_PRICES` 补 3 行 Kimi 写档。
+    4. **后端 IPC** —— `commands/price.rs`：`price_upsert` / `price_preview` 加两档写价参数（键名按 02 §8.3.1）。
+    5. **前端** —— `src/price/`：`types.ts` / `format.ts` / `PricePanel.tsx` 加两列输入与显示（**表格已 5 列 → 变 7 列，需评估宽度与手写 CSS**）。
+    6. **文档** —— 02 §8.3（公式 + 价目表形状 + 已知限制改写）、§13 版本；HANDOFF §8 #25。
+  - **验收判据（本卡）**：
+    ① 一条模拟 Kimi 响应（`prompt_tokens` 含写入 + `prompt_tokens_details.cache_write_tokens` + `Msh-Usage-Cache-Write-Tokens-5m/1h`）→ 落库**两档写入 token 正确**、`cost_micros` 与**独立复算**逐笔一致；
+    ② **不双计** —— 同一 token 集合在「改公式前 / 改公式后」成本**不翻倍**（回归断言写死）；
+    ③ **5m 默认档金额不变** —— 老行归 5m → 迁移前后 `cost_micros` **逐行相等**；
+    ④ **1h 档与官方口径一致** —— 写入按 2× 输入价 → 独立复算比对；
+    ⑤ 老库跑迁移 v10 → 新列有值 / 老行成本不变 / `price` 补播新行且**不覆盖用户改过的价**；
+    ⑥ **前端可改这两档价** —— 价目表面板能填、能存、存后**回执「已重算 N 行历史成本」**（沿用 T28 口径）；
+    ⑦ **试算能反映两档** —— `price_preview` 返回的 `entry` 含两档写价，且能按 TTL 档算出不同成本；
+    ⑧ **回归** —— `cargo test --all-targets` 全绿 + 前端 `node --test` 全绿 + `npm run build` 通过；
+    ⑨ **真机** —— 迁移后价目表面板截图 + 改写档价后的回执截图（走 02 §8.3.1 / 项目技能 `tauri-cdp-ui-acceptance`）。
+  - **边界（不做）**：
+    - **不**改 R-1~R-8 改写清单；**不**改 v1 入站协议（仍只有 OpenAI）；
+    - **不做** Anthropic / Responses 入站（02 §12 v2 预留）—— 但**标记字段要留对**（口径②）；
+    - **不**把「低估」包装成「精确」—— 修完后口径要同步改成「已按 TTL 分档精确计价」；
+    - **不**为「高 speed 档是否支持缓存写」等**未实测**的厂商差异加特判；
+    - **不**引第三方依赖；**不**改 `usage_log` 的其它列；
+    - **不**改 Copilot / WorkBuddy 两条反代链；
+    - **不**改 T28 面板的过滤 / 搜索 / 分组 / 回执语义。
+  - **已知限制（随卡记录）**：① 迁移 v10 是**不可回退的业务变更**（老行一旦按新公式重算，数字回不去）→ 故口径③要求**老行归 5m 档使历史成本不变**；
+    ② **5m / 1h 之外**的 TTL（若厂商将来加档）→ 本卡**表达不了**（仍是三档形状的同族限制）；③ **只有 Kimi 有实测过的写价**（其余厂商两列留空 = 不计费）→ 预填**不**覆盖 Anthropic 等；④ 上游若**不发**写价响应头且客户端**不传** ttl → 一律按 5m 档（官方默认）。
+
 ---
 
 ## 3. 依赖关系图
