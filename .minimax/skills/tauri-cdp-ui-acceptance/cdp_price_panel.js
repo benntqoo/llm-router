@@ -61,6 +61,7 @@ async (phase) => {
   }
 
   // 新增一行（一次性探针行）→ 保存 → 回执
+  // T29：新增表单多两个写档输入框（索引 5 / 6）
   if (phase === "create") {
     const sec = priceSection();
     buttonByText(sec, "新增一行").click();
@@ -72,6 +73,8 @@ async (phase) => {
     setValue(inputs[2], "1");
     setValue(inputs[3], "2");
     setValue(inputs[4], "0");
+    setValue(inputs[5], "3");
+    setValue(inputs[6], "4");
     await sleep(300);
     buttonByText(block, "保存").click();
     await sleep(1800);
@@ -142,6 +145,186 @@ async (phase) => {
       await sleep(400);
     }
     out.messages = messages(sec);
+    return out;
+  }
+
+  // ── T29：缓存写入分档计价 ────────────────────────────────────────────
+
+  /** 找某一行的 <tr>（按 model_pattern）。 */
+  const rowOf = (sec, pattern) =>
+    Array.from(sec.querySelectorAll("table.price-table tbody tr")).find(
+      (tr) => tr.querySelector("code")?.textContent.trim() === pattern,
+    );
+
+  // T29-a：表头两列 + 行内两列输入框 + placeholder 语义
+  if (phase === "write-columns") {
+    const sec = priceSection();
+    const table = sec.querySelector("table.price-table");
+    out.headers = Array.from(table.querySelectorAll("thead th")).map((th) =>
+      th.textContent.replace(/\s+/g, " ").trim(),
+    );
+    const kimi = rowOf(sec, "kimi-k3.1-pro");
+    out.kimiFound = !!kimi;
+    if (kimi) {
+      const cells = kimi.querySelectorAll("td");
+      out.cellCount = cells.length;
+      out.write5m = {
+        value: cells[4]?.querySelector("input")?.value,
+        placeholder: cells[4]?.querySelector("input")?.placeholder,
+      };
+      out.write1h = {
+        value: cells[5]?.querySelector("input")?.value,
+        placeholder: cells[5]?.querySelector("input")?.placeholder,
+      };
+    }
+    // 未配置写档的行 → placeholder 应提示「按输入价（¥x）」
+    const dsv = rowOf(sec, "deepseek-flash");
+    if (dsv) {
+      const cells = dsv.querySelectorAll("td");
+      out.deepseekWrite5mPlaceholder = cells[4]?.querySelector("input")?.placeholder;
+    }
+    return out;
+  }
+
+  // T29-b：改一行写价 → 保存 → 回执 + 回填值（用一次性探针行）
+  if (phase === "write-edit") {
+    const sec = priceSection();
+    const row = rowOf(sec, "zz-t29-probe-model");
+    out.rowFound = !!row;
+    if (!row) return out;
+    const cells = row.querySelectorAll("td");
+    const w5 = cells[4].querySelector("input");
+    const w1 = cells[5].querySelector("input");
+    setValue(w5, "7.5");
+    setValue(w1, "9");
+    await sleep(300);
+    buttonByText(row, "保存").click();
+    await sleep(1800);
+    const sec2 = priceSection();
+    out.messages = messages(sec2);
+    const row2 = rowOf(sec2, "zz-t29-probe-model");
+    const cells2 = row2.querySelectorAll("td");
+    out.write5m = cells2[4].querySelector("input").value;
+    out.write1h = cells2[5].querySelector("input").value;
+    return out;
+  }
+
+  // T29-c：试算 —— 写入 token + TTL 档（5m vs 1h 成本应不同）
+  if (phase === "write-preview") {
+    const sec = priceSection();
+    const block = findBlock(sec, "试算");
+    const inputs = block.querySelectorAll("input");
+    const sel = block.querySelector("select");
+    setValue(inputs[0], "zz-t29-probe");
+    setValue(inputs[1], "zz-t29-probe-model");
+    setValue(inputs[2], "1000000");
+    setValue(inputs[3], "0");
+    setValue(inputs[4], "0");
+    setValue(inputs[5], "1000000");
+    await sleep(300);
+    setSelect(sel, "5m");
+    await sleep(200);
+    buttonByText(block, "试算").click();
+    await sleep(1200);
+    out.tier5m = messages(priceSection()).ok;
+    setSelect(sel, "1h");
+    await sleep(200);
+    buttonByText(block, "试算").click();
+    await sleep(1200);
+    out.tier1h = messages(priceSection()).ok;
+    return out;
+  }
+
+  // T29-d：新增带写价的探针行（5m=3 / 1h=4），供 b / c 用
+  if (phase === "write-create") {
+    const sec = priceSection();
+    buttonByText(sec, "新增一行").click();
+    await sleep(300);
+    const block = findBlock(sec, "新增一行");
+    const inputs = block.querySelectorAll("input");
+    setValue(inputs[0], "zz-t29-probe");
+    setValue(inputs[1], "zz-t29-probe-model");
+    setValue(inputs[2], "10");
+    setValue(inputs[3], "20");
+    setValue(inputs[4], "0");
+    setValue(inputs[5], "3");
+    setValue(inputs[6], "4");
+    await sleep(300);
+    buttonByText(block, "保存").click();
+    await sleep(1800);
+    const sec2 = priceSection();
+    out.messages = messages(sec2);
+    const row2 = rowOf(sec2, "zz-t29-probe-model");
+    if (row2) {
+      const cells = row2.querySelectorAll("td");
+      out.write5m = cells[4].querySelector("input").value;
+      out.write1h = cells[5].querySelector("input").value;
+    }
+    out.rowFound = !!row2;
+    return out;
+  }
+
+  // T29-e：删掉探针行（模态确认）
+  if (phase === "write-delete") {
+    const sec = priceSection();
+    const row = rowOf(sec, "zz-t29-probe-model");
+    out.rowFound = !!row;
+    if (!row) return out;
+    buttonByText(row, "删除").click();
+    await sleep(500);
+    const modal = document.querySelector(".modal");
+    out.modalTitle = modal ? modal.querySelector(".modal-title")?.textContent.trim() : null;
+    buttonByText(modal ?? document, "确认删除").click();
+    await sleep(1800);
+    const sec2 = priceSection();
+    out.messages = messages(sec2);
+    out.rowFound = !!rowOf(sec2, "zz-t29-probe-model");
+    return out;
+  }
+
+  // T29-f：截图用 —— 滚到价目表（可带 provider 过滤）
+  if (phase === "shot" || phase === "shot:kimi" || phase === "shot:deepseek") {
+    const sec = priceSection();
+    const provider = phase.includes(":") ? phase.split(":")[1] : "";
+    setSelect(sec.querySelector("select"), provider);
+    await sleep(300);
+    setValue(sec.querySelector('input[placeholder="按模型名筛选"]'), "");
+    await sleep(500);
+    const table = sec.querySelector("table.price-table");
+    table.scrollIntoView({ block: "start" });
+    await sleep(500);
+    out.rows = Array.from(sec.querySelectorAll("table.price-table tbody tr")).map((tr) => {
+      const c = tr.querySelectorAll("td");
+      return {
+        model: tr.querySelector("code")?.textContent.trim(),
+        write5m: c[4]?.querySelector("input")?.value,
+        write5m_ph: c[4]?.querySelector("input")?.placeholder,
+        write1h: c[5]?.querySelector("input")?.value,
+        write1h_ph: c[5]?.querySelector("input")?.placeholder,
+      };
+    });
+    return out;
+  }
+
+  // T29-g：截图用 —— 试算区（TTL 档 + 成本回执）
+  if (phase === "shot:preview") {
+    const sec = priceSection();
+    const block = findBlock(sec, "试算");
+    const inputs = block.querySelectorAll("input");
+    setValue(inputs[0], "zz-t29-probe");
+    setValue(inputs[1], "zz-t29-probe-model");
+    setValue(inputs[2], "1000000");
+    setValue(inputs[3], "0");
+    setValue(inputs[4], "0");
+    setValue(inputs[5], "1000000");
+    await sleep(300);
+    setSelect(block.querySelector("select"), "1h");
+    await sleep(200);
+    buttonByText(block, "试算").click();
+    await sleep(1500);
+    block.scrollIntoView({ block: "start" });
+    await sleep(500);
+    out.messages = messages(priceSection());
     return out;
   }
 

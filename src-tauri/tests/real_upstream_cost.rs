@@ -160,6 +160,8 @@ fn seed_openrouter(f: &Fixture, model: &str, api_key: &str) {
                     input_per_1m: TEST_INPUT_PER_1M,
                     output_per_1m: TEST_OUTPUT_PER_1M,
                     cache_read_per_1m: TEST_CACHE_READ_PER_1M,
+                    cache_write_5m_per_1m: None,
+                    cache_write_1h_per_1m: None,
                 },
             )?;
             Ok(())

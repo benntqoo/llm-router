@@ -316,9 +316,11 @@ M4 中 WorkBuddy 存在协议不确定性（T22 抓包），允许降级交付�
   **官方事实基线**（两个官方页面互证）见提案 §1.1。
 - **卡片补全（2026-11-29，待头头批准开卡）**：口径见 02 **§8.3**（换算公式 + 价目表形状 + 已知限制）、§13 版本；提案与裁决 `docs/reviews/proposal-kimi-cache-write-pricing.md`。
   - **四个实现口径**（按头头预先裁决 + 提案 §3 的三个陷阱）：
-    ① **价目表加两列，沿用既有空值语义** —— `cache_write_5m_per_1m` / `cache_write_1h_per_1m`
-      （`NULL` ≡ 0 = 该档不计费，与现有三档一致）；**通用两档**，不绑死 Kimi。
-      **前端 IPC 键名按 02 §8.3.1「IPC 调用约定」** → `cache_write_5m_per_1m` → **`cacheWrite5mPer1m`**、`cache_write_1h_per_1m` → **`cacheWrite1hPer1m`**。
+    ① **价目表加两列** —— `cache_write_5m_per_1m` / `cache_write_1h_per_1m`；**通用两档**，不绑死 Kimi。
+      **IPC 键名按 02 §8.3.1「IPC 调用约定」** → `cache_write_5m_per_1m` → **`cacheWrite5mPer1m`**、`cache_write_1h_per_1m` → **`cacheWrite1hPer1m`**。
+      ⚠ **写价两列的空值语义与既有三列不同**（落地时按 02 §8.3.2 钉死，卡片初稿写的「`NULL` ≡ 0 = 不计费」作废）：
+      **`NULL` = 未配置 → 该档按输入价计**（保证迁移前后历史成本不变）｜**`0` = 显式免费**｜**`>0` = 单价**；
+      既有三列仍是 `NULL` ≡ `0` = 不计费。
     ② **公式必须同时改，否则双计**（提案陷阱 1）—— 可计费输入要**扣掉写入**：
       `prompt_tokens - cache_read - (写入是否已含在 prompt_tokens ? 写入总数 : 0)`。
       「是否已含」**由来源字段决定，不做 provider 特判**：来自 `prompt_tokens_details.cache_write_tokens`（OpenAI 语义）→ **已含** → 扣；
@@ -360,6 +362,7 @@ M4 中 WorkBuddy 存在协议不确定性（T22 抓包），允许降级交付�
     - **不**改 T28 面板的过滤 / 搜索 / 分组 / 回执语义。
   - **已知限制（随卡记录）**：① 迁移 v10 是**不可回退的业务变更**（老行一旦按新公式重算，数字回不去）→ 故口径③要求**老行归 5m 档使历史成本不变**；
     ② **5m / 1h 之外**的 TTL（若厂商将来加档）→ 本卡**表达不了**（仍是三档形状的同族限制）；③ **只有 Kimi 有实测过的写价**（其余厂商两列留空 = 不计费）→ 预填**不**覆盖 Anthropic 等；④ 上游若**不发**写价响应头且客户端**不传** ttl → 一律按 5m 档（官方默认）。
+  - **落地（2026-11-29）：**验收通过**。头头批准开卡后按本卡口径落地：① **后端** —— `price` 加两列（`cache_write_5m_per_1m` / `cache_write_1h_per_1m`，`NULL`=未配置→按输入价计、`0`=显式免费）、`usage_log` 加三列（`cache_write_5m_tokens` / `cache_write_1h_tokens` / `cache_write_in_prompt`）、**迁移 v10 `cache_write_pricing`**（补列 → 老行归 5m 档 → `COALESCE` 补播 Kimi 三行写价，**不覆盖用户改过的价**）；**换算公式**按口径②改（可计费输入扣掉「已含在 `prompt_tokens` 里」的写入 → 不双计），**「是否已含」由来源字段判定**（OpenAI/Kimi `prompt_tokens_details.cache_write_tokens` → 已含；Anthropic `cache_creation_input_tokens` → 不含）**不做 provider 特判**；**采集**补上缺口（解析 `cache_write_tokens` + 上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 拆档 → 入站 `prompt_cache_options.ttl` 兜底 → 默认 5m，**两档之和恒等于写入总数**）；**Kimi 三行写价预填**（13/26、26/52、20/40 元每百万 tokens = 5m/1h，1h = 2× 输入价）；② **前端** —— 价目表面板 **5 列 → 7 列**（两列写价 + 试算区加「缓存写入 token」与 TTL 档选择 + 新增行表单两个输入框）；③ **真机发现并修掉一个 UI 问题** —— 7 列横向溢出把 `1h` 档与「操作」列挤出视口 → 表头换行 + 收窄输入框 + `.table-scroll` 横向滚动兜底（真机 1001px 视口下 7 列全可见）。**9 条判据逐条实测全绿**；**副作用零**（一次性探针行全部删除 → 真机库 `price` 48 行 / `usage_log` 15 行 / `cost_micros` 全 NULL，**迁移前后逐行一致**）；证据：**后端单测 18 条**（公式 5 + 迁移 2 + 采集 5 + 入站 ttl 2 + 预览 1 + **e2e 3**）+ **前端单测 4 条**（`parseWritePrice` / `formatWritePrice`）+ **真机 CDP 四证**（两列回填 13/26、未配置行 placeholder「按输入价（¥2）」、改写档价回执、试算 5m→¥7.5 / 1h→¥9）+ **真机库迁移 v10 实查**（`schema_migrations` v1–v10、Kimi 三行写价到位、其余 45 行两列仍 `NULL`）。回归 `cargo test --all-targets` → **562 passed / 0 failed / 4 ignored / 0 告警**（基线 544 + 18）；前端 `node --test` → **90 / 90**（基线 86 + 4）；`npm run build` → **42 modules / gzip 73.21 kB**。验收留档 `docs/reviews/T29-cache-write-tiered-pricing.md`（含 3 张截图）。**已知限制补充**：⑤ 采集链路的证据来自 **mock 上游 e2e**，**未**用真凭证打真实 Kimi 上游（响应头字段名来自官方文档，**未在真实上游抓包验证**）；⑥ 写价预填是 **2026-11-29 快照**，厂商调价不自动跟随。
 
 ---
 

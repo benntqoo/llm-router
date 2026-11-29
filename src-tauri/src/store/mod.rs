@@ -241,6 +241,108 @@ mod tests {
         assert_eq!(store.version().expect("读取版本失败"), version);
     }
 
+    // ── 迁移 v10：缓存写入分档计价（T29；02 §8.3.2）──
+
+    #[test]
+    fn migration_v10_keeps_history_costs_unchanged() {
+        let store = Store::open_in_memory().expect("打开内存库失败");
+        // 回滚到 v9 → 模拟老库（没有写价列、没有分档列）
+        store.migrate_down_to(9).expect("回滚到 v9 失败");
+
+        // 老库数据：一个渠道 + 一条带缓存写入的历史行
+        // 老口径成本 = 可计费输入 100 万 × 2 元 + 写入 50 万 × 2 元（按输入价）= 3 元
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "INSERT INTO channel (id, name, kind, provider, base_url, created_at)
+                     VALUES ('c1', 'DeepSeek 官方', 'api_key', 'deepseek', 'https://example.invalid', 0)",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO usage_log (ts, channel_id, upstream_model, prompt_tokens,
+                            completion_tokens, cache_read_tokens, cache_write_tokens, cost_micros)
+                     VALUES (1000, 'c1', 'deepseek-flash', 1000000, 0, 0, 500000, 3000000)",
+                    [],
+                )?;
+                Ok(())
+            })
+            .expect("写入老库数据失败");
+
+        store.migrate_up().expect("迁移 v10 失败");
+
+        // 老行的写入总数归 `5m` 档（写入价 = 输入价 = 旧口径）
+        store
+            .with_conn(|conn| {
+                let (write_5m, write_1h, in_prompt): (i64, i64, i64) = conn.query_row(
+                    "SELECT cache_write_5m_tokens, cache_write_1h_tokens, cache_write_in_prompt
+                     FROM usage_log WHERE id = 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                assert_eq!(write_5m, 500_000, "老行的写入总数应归 5m 档");
+                assert_eq!(write_1h, 0);
+                assert_eq!(in_prompt, 0, "老行的写入不是 OpenAI 语义（不扣减）");
+                Ok(())
+            })
+            .expect("读取失败");
+
+        // 用新公式重算 → 成本应与迁移前**逐行相等**
+        let recomputed = price::recompute_provider_costs(&store, "deepseek").expect("重算失败");
+        assert_eq!(recomputed, 1);
+        store
+            .with_conn(|conn| {
+                let cost: Option<i64> =
+                    conn.query_row("SELECT cost_micros FROM usage_log WHERE id = 1", [], |row| {
+                        row.get(0)
+                    })?;
+                assert_eq!(cost, Some(3_000_000), "迁移前后历史成本应逐行不变");
+                Ok(())
+            })
+            .expect("读取失败");
+    }
+
+    #[test]
+    fn migration_v10_backfills_kimi_write_prices_without_touching_user_edits() {
+        let store = Store::open_in_memory().expect("打开内存库失败");
+        store.migrate_down_to(9).expect("回滚到 v9 失败");
+        // 用户改过 kimi-k3.1-pro 的输入价（写价列当时还不存在）
+        store
+            .with_conn(|conn| {
+                conn.execute(
+                    "UPDATE price SET input_per_1m = 99_000_000
+                     WHERE provider = 'kimi' AND model_pattern = 'kimi-k3.1-pro'",
+                    [],
+                )?;
+                Ok(())
+            })
+            .expect("改价失败");
+
+        store.migrate_up().expect("迁移 v10 失败");
+
+        store
+            .with_conn(|conn| {
+                let (input, w5, w1): (i64, Option<i64>, Option<i64>) = conn.query_row(
+                    "SELECT input_per_1m, cache_write_5m_per_1m, cache_write_1h_per_1m
+                     FROM price WHERE provider = 'kimi' AND model_pattern = 'kimi-k3.1-pro'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )?;
+                assert_eq!(input, 99_000_000, "用户改过的输入价不能被覆盖");
+                assert_eq!(w5, Some(13_000_000), "5m 写价应补播官方值");
+                assert_eq!(w1, Some(26_000_000), "1h 写价应补播官方值（2× 输入价）");
+                // 非 Kimi 行不补（保持 NULL = 未配置 → 按输入价计）
+                let other: Option<i64> = conn.query_row(
+                    "SELECT cache_write_5m_per_1m FROM price
+                     WHERE provider = 'deepseek' AND model_pattern = 'deepseek-flash'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(other, None, "非 Kimi 行不该被补写价");
+                Ok(())
+            })
+            .expect("读取失败");
+    }
+
     #[test]
     fn migrate_down_drops_tables_step_by_step() {
         let store = Store::open_in_memory().expect("打开内存库失败");
@@ -276,8 +378,8 @@ mod tests {
         let reverted = store.migrate_down_to(2).expect("回滚失败");
         assert_eq!(
             reverted,
-            vec![9, 8, 7, 6, 5, 4, 3],
-            "应回滚版本 9、8、7、6、5、4 与 3"
+            vec![10, 9, 8, 7, 6, 5, 4, 3],
+            "应回滚版本 10、9、8、7、6、5、4 与 3"
         );
         assert_eq!(store.version().expect("读取版本失败"), 2);
 

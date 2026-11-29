@@ -26,6 +26,13 @@ pub struct PriceEntry {
     pub output_per_1m: i64,
     /// 缓存命中单价（1e-6 元 / 1M tokens）。
     pub cache_read_per_1m: i64,
+    /// 缓存写入单价（TTL = `5m` 档；1e-6 元 / 1M tokens）。
+    ///
+    /// **`None` = 未配置 → 该档写入按输入价计**（沿用 02 §8.3.2 的口径，
+    /// 保证迁移前后历史成本不变）；`Some(0)` = **显式免费**（该档不计费）。
+    pub cache_write_5m_per_1m: Option<i64>,
+    /// 缓存写入单价（TTL = `1h` 档；1e-6 元 / 1M tokens）。空值语义同 5m 档。
+    pub cache_write_1h_per_1m: Option<i64>,
 }
 
 /// 参与计费的 token 数（02 §8.3）。
@@ -37,8 +44,17 @@ pub struct BillableTokens {
     pub completion_tokens: i64,
     /// 缓存命中 token（是 `prompt_tokens` 的子集）。
     pub cache_read_tokens: i64,
-    /// 缓存写入 token。
+    /// 缓存写入 token（**总数**）。
     pub cache_write_tokens: i64,
+    /// 缓存写入 token 中属 `5m` 档的部分。
+    pub cache_write_5m_tokens: i64,
+    /// 缓存写入 token 中属 `1h` 档的部分。
+    pub cache_write_1h_tokens: i64,
+    /// 缓存写入 token **是否已含在 `prompt_tokens` 里**（OpenAI / Kimi 语义 = 是）。
+    ///
+    /// 用来避免**双计**：已含在 `prompt_tokens` 里的写入 token 要从可计费输入里扣掉
+    /// （02 §8.3.2）。**由来源字段判定，不做 provider 特判。**
+    pub cache_write_in_prompt: bool,
 }
 
 /// 预填的国产渠道牌价（快照 **2026-11-26**）。
@@ -250,6 +266,27 @@ pub const DEFAULT_PRICES: &[(&str, &str, i64, i64, i64)] = &[
     ),
 ];
 
+/// 预填的**缓存写入分档价**（T29；02 §8.3.2）。
+///
+/// Kimi K3 系列官方把「缓存写入」按 TTL 分两档单列计费：
+/// **`5m` = 输入价、`1h` = 2× 输入价**。
+///
+/// 来源（官方页面互证，核验于 2026-11-29）：
+/// - `www.kimi.com/resources/kimi-k3-1-pro-pricing`（官网定价说明页，内嵌静态价表）
+/// - `platform.kimi.com/docs/guide/context-caching.md`（官方上下文缓存文档，分档表 + 默认 TTL）
+///
+/// 单位同其它单价：1e-6 元 / 1M tokens。
+///
+/// **只覆盖 Kimi**——其余厂商这两列留 `NULL`（= 未配置 → 按输入价计，与旧口径一致）。
+pub const DEFAULT_CACHE_WRITE_PRICES: &[(&str, &str, i64, i64)] = &[
+    // kimi-k3.1-pro：写入 5m = 13 元、1h = 26 元（2× 输入价）
+    ("kimi", "kimi-k3.1-pro", 13_000_000, 26_000_000),
+    // kimi-k3.1-pro-highspeed：写入 5m = 26 元、1h = 52 元
+    ("kimi", "kimi-k3.1-pro-highspeed", 26_000_000, 52_000_000),
+    // kimi-k3：写入 5m = 20 元、1h = 40 元
+    ("kimi", "kimi-k3", 20_000_000, 40_000_000),
+];
+
 /// 模型名是否命中匹配模式。
 ///
 /// `*` 通配任意字符串（可出现在任意位置，可有多个）；不含 `*` 即精确匹配。
@@ -305,7 +342,8 @@ fn more_specific(a: &PriceEntry, b: &PriceEntry) -> bool {
 /// 没命中返回 `None`——调用方据此把 `cost_micros` 记为 NULL（未知），而不是 0。
 pub fn lookup(conn: &Connection, provider: &str, model: &str) -> Result<Option<PriceEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m
+        "SELECT provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m,
+                cache_write_5m_per_1m, cache_write_1h_per_1m
          FROM price WHERE provider = ?1",
     )?;
     let rows = stmt.query_map([provider], |row| {
@@ -316,6 +354,9 @@ pub fn lookup(conn: &Connection, provider: &str, model: &str) -> Result<Option<P
             input_per_1m: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
             output_per_1m: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
             cache_read_per_1m: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+            // 写档：NULL = 未配置（按输入价计）；Some(0) = 显式免费（02 §8.3.2）
+            cache_write_5m_per_1m: row.get::<_, Option<i64>>(5)?,
+            cache_write_1h_per_1m: row.get::<_, Option<i64>>(6)?,
         })
     })?;
     let mut best: Option<PriceEntry> = None;
@@ -341,7 +382,8 @@ pub fn lookup(conn: &Connection, provider: &str, model: &str) -> Result<Option<P
 /// 列出全部价目（按 provider、pattern 排序）。
 pub fn list(conn: &Connection) -> Result<Vec<PriceEntry>> {
     let mut stmt = conn.prepare(
-        "SELECT provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m
+        "SELECT provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m,
+                cache_write_5m_per_1m, cache_write_1h_per_1m
          FROM price ORDER BY provider, model_pattern",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -351,6 +393,8 @@ pub fn list(conn: &Connection) -> Result<Vec<PriceEntry>> {
             input_per_1m: row.get::<_, Option<i64>>(2)?.unwrap_or(0),
             output_per_1m: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
             cache_read_per_1m: row.get::<_, Option<i64>>(4)?.unwrap_or(0),
+            cache_write_5m_per_1m: row.get::<_, Option<i64>>(5)?,
+            cache_write_1h_per_1m: row.get::<_, Option<i64>>(6)?,
         })
     })?;
     let mut out = Vec::new();
@@ -363,18 +407,23 @@ pub fn list(conn: &Connection) -> Result<Vec<PriceEntry>> {
 /// 写一条价目（同 `(provider, model_pattern)` 则覆盖）。
 pub fn upsert(conn: &Connection, entry: &PriceEntry) -> Result<()> {
     conn.execute(
-        "INSERT INTO price (provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO price (provider, model_pattern, input_per_1m, output_per_1m, cache_read_per_1m,
+                            cache_write_5m_per_1m, cache_write_1h_per_1m)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(provider, model_pattern) DO UPDATE SET
              input_per_1m = excluded.input_per_1m,
              output_per_1m = excluded.output_per_1m,
-             cache_read_per_1m = excluded.cache_read_per_1m",
+             cache_read_per_1m = excluded.cache_read_per_1m,
+             cache_write_5m_per_1m = excluded.cache_write_5m_per_1m,
+             cache_write_1h_per_1m = excluded.cache_write_1h_per_1m",
         rusqlite::params![
             entry.provider,
             entry.model_pattern,
             entry.input_per_1m,
             entry.output_per_1m,
             entry.cache_read_per_1m,
+            entry.cache_write_5m_per_1m,
+            entry.cache_write_1h_per_1m,
         ],
     )?;
     Ok(())
@@ -404,22 +453,47 @@ pub fn provider_of_channel(conn: &Connection, channel_id: &str) -> Result<String
 /// 按价目把 token 数换算成成本（单位 1e-6 元）。
 ///
 /// ```text
-/// 可计费输入 = prompt_tokens - cache_read_tokens
-/// cost = ( 可计费输入 × input
-///        + completion   × output
-///        + cache_read   × cache_read
-///        + cache_write  × input ) / 1_000_000
+/// 写入扣减   = ( 写入是否已含在 prompt_tokens ? 写入总数 : 0 )
+/// 可计费输入 = max( 0, prompt_tokens - cache_read_tokens - 写入扣减 )
+/// 写价(档)   = 该档写价 ?? input_per_1m        ← 未配置 = 按输入价计
+/// cost = ( 可计费输入     × input
+///        + completion     × output
+///        + cache_read     × cache_read
+///        + 写入5m token   × write_5m
+///        + 写入1h token   × write_1h ) / 1_000_000
 /// ```
 ///
 /// - 缓存命中 token 有独立档价，**只按该档计一次**（它已含在 `prompt_tokens` 里）。
-/// - 价目表没有独立的缓存写入档，故**缓存写入按输入价计**。
+/// - **缓存写入按 TTL 分两档计价**（T29；02 §8.3.2）；某档**未配置**（`NULL`）→ 按输入价计
+///   （沿用旧口径，保证迁移前后历史成本不变），显式 `0` → 该档免费。
+/// - **写入扣减防双计**：写入 token 已含在 `prompt_tokens` 里时要扣掉（Kimi / OpenAI 语义）。
 /// - 四舍五入在**总额**上做一次（不逐项舍入）。
 pub fn compute_cost_micros(tokens: BillableTokens, price: &PriceEntry) -> i64 {
-    let billable_input = (tokens.prompt_tokens - tokens.cache_read_tokens).max(0);
+    // 写入 token 若已含在 prompt_tokens 里 → 从可计费输入里扣掉，否则会算两次
+    // （一次混在可计费输入里按输入价、一次作为独立写入项）。02 §8.3.2。
+    let write_included = if tokens.cache_write_in_prompt {
+        tokens.cache_write_tokens
+    } else {
+        0
+    };
+    let billable_input =
+        (tokens.prompt_tokens - tokens.cache_read_tokens - write_included).max(0);
+    // 写档未配置（NULL）→ 沿用「缓存写入按输入价计」；显式 0 → 该档免费。
+    let write_5m_price = price.cache_write_5m_per_1m.unwrap_or(price.input_per_1m);
+    let write_1h_price = price.cache_write_1h_per_1m.unwrap_or(price.input_per_1m);
+    // 只知道写入总数、没拆档（老行 / 调用方没拆）→ 归 `5m` 档（与迁移语义一致）。
+    // 不变式：两档之和恒等于写入总数（`CacheWriteSplit::split` 保证）。
+    let split_sum = tokens.cache_write_5m_tokens + tokens.cache_write_1h_tokens;
+    let (write_5m_tokens, write_1h_tokens) = if split_sum == 0 && tokens.cache_write_tokens > 0 {
+        (tokens.cache_write_tokens, 0)
+    } else {
+        (tokens.cache_write_5m_tokens, tokens.cache_write_1h_tokens)
+    };
     let total: i128 = billable_input as i128 * price.input_per_1m as i128
         + tokens.completion_tokens as i128 * price.output_per_1m as i128
         + tokens.cache_read_tokens as i128 * price.cache_read_per_1m as i128
-        + tokens.cache_write_tokens as i128 * price.input_per_1m as i128;
+        + write_5m_tokens as i128 * write_5m_price as i128
+        + write_1h_tokens as i128 * write_1h_price as i128;
     // 总额四舍五入（加半后整除）；total 非负（token 数非负、单价非负）
     ((total + 500_000) / 1_000_000) as i64
 }
@@ -461,6 +535,52 @@ pub fn reseed_default_prices_migration(conn: &Connection) -> rusqlite::Result<()
     Ok(())
 }
 
+/// 补播预填的**缓存写入分档价**（迁移 v10；T29；02 §8.3.2）。
+///
+/// 只在对应列**仍为 NULL**（用户没配过）时写入 —— **不覆盖用户改过的价**
+/// （含用户显式填的 `0` = 免费档，`COALESCE` 会原样保留）。
+pub fn backfill_cache_write_prices(conn: &Connection) -> rusqlite::Result<()> {
+    for (provider, pattern, write_5m, write_1h) in DEFAULT_CACHE_WRITE_PRICES {
+        conn.execute(
+            "UPDATE price SET
+                 cache_write_5m_per_1m = COALESCE(cache_write_5m_per_1m, ?1),
+                 cache_write_1h_per_1m = COALESCE(cache_write_1h_per_1m, ?2)
+             WHERE provider = ?3 AND model_pattern = ?4",
+            rusqlite::params![write_5m, write_1h, provider, pattern],
+        )?;
+    }
+    Ok(())
+}
+
+/// 老行的缓存写入**一律归 `5m` 档**（迁移 v10；T29；02 §8.3.2）。
+///
+/// 老行只有一个写入总数、没有 TTL 拆分 → 归 `5m`（写入价 = 输入价 = 旧口径）
+/// → **迁移前后 `cost_micros` 逐行不变**，历史行**不需要重算**、账目连续。
+/// 归 `1h` 档或丢弃都会让老行成本跳变 —— 一律不做。
+pub fn migrate_cache_write_tokens_to_5m(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE usage_log
+            SET cache_write_5m_tokens = cache_write_tokens,
+                cache_write_1h_tokens = 0
+          WHERE cache_write_tokens > 0
+            AND cache_write_5m_tokens = 0
+            AND cache_write_1h_tokens = 0",
+        [],
+    )?;
+    Ok(())
+}
+
+/// 迁移 v10 入口（T29）：缓存写入分档计价。
+///
+/// 顺序：补列 → 老行归 `5m` 档 → 补播 Kimi 写价。
+pub fn cache_write_pricing_migration(conn: &Connection) -> rusqlite::Result<()> {
+    crate::store::schema::ensure_price_cache_write_columns(conn)?;
+    crate::store::schema::ensure_usage_log_cache_write_columns(conn)?;
+    migrate_cache_write_tokens_to_5m(conn)?;
+    backfill_cache_write_prices(conn)?;
+    Ok(())
+}
+
 /// 重算某个 provider 的历史用量成本；返回重算的行数。
 ///
 /// `cost_micros` 是**落库时算好的快照**，改价 / 删价后必须重算，
@@ -469,7 +589,8 @@ pub fn recompute_provider_costs(store: &Store, provider: &str) -> Result<usize> 
     store.with_conn(|conn| {
         let mut stmt = conn.prepare(
             "SELECT u.id, u.upstream_model, u.prompt_tokens, u.completion_tokens,
-                    u.cache_read_tokens, u.cache_write_tokens
+                    u.cache_read_tokens, u.cache_write_tokens,
+                    u.cache_write_5m_tokens, u.cache_write_1h_tokens, u.cache_write_in_prompt
              FROM usage_log u JOIN channel c ON c.id = u.channel_id
              WHERE c.provider = ?1",
         )?;
@@ -481,12 +602,25 @@ pub fn recompute_provider_costs(store: &Store, provider: &str) -> Result<usize> 
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
             ))
         })?;
         // 先收集再更新：同一连接上边查边改会拿到过期结果集
         let mut pending: Vec<(i64, Option<i64>)> = Vec::new();
         for row in rows {
-            let (id, model, prompt, completion, cache_read, cache_write) = row?;
+            let (
+                id,
+                model,
+                prompt,
+                completion,
+                cache_read,
+                cache_write,
+                cache_write_5m,
+                cache_write_1h,
+                cache_write_in_prompt,
+            ) = row?;
             let cost = match lookup(conn, provider, &model)? {
                 Some(price) => Some(compute_cost_micros(
                     BillableTokens {
@@ -494,6 +628,9 @@ pub fn recompute_provider_costs(store: &Store, provider: &str) -> Result<usize> 
                         completion_tokens: completion,
                         cache_read_tokens: cache_read,
                         cache_write_tokens: cache_write,
+                        cache_write_5m_tokens: cache_write_5m,
+                        cache_write_1h_tokens: cache_write_1h,
+                        cache_write_in_prompt: cache_write_in_prompt != 0,
                     },
                     &price,
                 )),
@@ -524,6 +661,9 @@ mod tests {
             input_per_1m: input,
             output_per_1m: output,
             cache_read_per_1m: cache_read,
+            // 写档默认未配置 → 按输入价计（与迁移前口径一致）
+            cache_write_5m_per_1m: None,
+            cache_write_1h_per_1m: None,
         }
     }
 
@@ -618,6 +758,9 @@ mod tests {
                 completion_tokens: 1_000_000,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: false,
             },
             &price,
         );
@@ -635,6 +778,9 @@ mod tests {
                 completion_tokens: 0,
                 cache_read_tokens: 800_000,
                 cache_write_tokens: 0,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: false,
             },
             &price,
         );
@@ -653,11 +799,125 @@ mod tests {
                 completion_tokens: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 1_000_000,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: false,
             },
             &price,
         );
-        // 价目表没有独立的缓存写档 → 按输入价 2 元/1M 计
+        // 写档未配置 → 按输入价 2 元/1M 计（T29；与迁移前口径一致）
         assert_eq!(cost, 2_000_000);
+    }
+
+    // ── 缓存写入分档（T29；02 §8.3.2）──
+
+    /// Kimi K3.1 Pro 官方价：输入 13、缓存写入 5m = 13、1h = 26（2× 输入价）。
+    fn kimi_entry() -> PriceEntry {
+        PriceEntry {
+            provider: "kimi".to_string(),
+            model_pattern: "kimi-k3.1-pro".to_string(),
+            input_per_1m: 13_000_000,
+            output_per_1m: 68_000_000,
+            cache_read_per_1m: 1_300_000,
+            cache_write_5m_per_1m: Some(13_000_000),
+            cache_write_1h_per_1m: Some(26_000_000),
+        }
+    }
+
+    #[test]
+    fn cache_write_1h_is_charged_at_its_own_price() {
+        let price = kimi_entry();
+        // 100 万 token 全是 1h 档写入（已含在 prompt_tokens 里）
+        let cost = compute_cost_micros(
+            BillableTokens {
+                prompt_tokens: 1_000_000,
+                completion_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 1_000_000,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 1_000_000,
+                cache_write_in_prompt: true,
+            },
+            &price,
+        );
+        // 可计费输入 = 100 万 - 100 万写入 = 0；写入按 26 元/1M → 26 元
+        assert_eq!(cost, 26_000_000);
+    }
+
+    #[test]
+    fn cache_write_5m_is_charged_at_input_price() {
+        let price = kimi_entry();
+        let cost = compute_cost_micros(
+            BillableTokens {
+                prompt_tokens: 1_000_000,
+                completion_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 1_000_000,
+                cache_write_5m_tokens: 1_000_000,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: true,
+            },
+            &price,
+        );
+        // 5m 档写入价 = 输入价 = 13 元/1M → 13 元
+        assert_eq!(cost, 13_000_000);
+    }
+
+    #[test]
+    fn cache_write_inside_prompt_is_not_charged_twice() {
+        let price = entry("m", 2_000_000, 8_000_000, 40_000);
+        let cost = compute_cost_micros(
+            BillableTokens {
+                prompt_tokens: 1_000_000,
+                completion_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 500_000,
+                cache_write_5m_tokens: 500_000,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: true,
+            },
+            &price,
+        );
+        // 可计费输入 = 100 万 - 50 万写入 = 50 万 → 1 元；写入 50 万按输入价 → 1 元 → 共 2 元
+        assert_eq!(cost, 2_000_000);
+        assert!(cost < 3_000_000, "写入不得被算两次（双计会得到 3 元）");
+    }
+
+    #[test]
+    fn unset_write_price_falls_back_to_input_price() {
+        let price = entry("m", 2_000_000, 8_000_000, 40_000); // 写档未配置
+        let cost = compute_cost_micros(
+            BillableTokens {
+                prompt_tokens: 1_000_000,
+                cache_write_tokens: 500_000,
+                cache_write_5m_tokens: 500_000,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: true,
+                ..Default::default()
+            },
+            &price,
+        );
+        // 可计费输入 50 万 → 1 元；写入按输入价 → 1 元 → 共 2 元
+        assert_eq!(cost, 2_000_000);
+    }
+
+    #[test]
+    fn explicit_zero_write_price_is_free() {
+        let mut price = entry("m", 2_000_000, 8_000_000, 40_000);
+        price.cache_write_5m_per_1m = Some(0);
+        let cost = compute_cost_micros(
+            BillableTokens {
+                prompt_tokens: 1_000_000,
+                cache_write_tokens: 500_000,
+                cache_write_5m_tokens: 500_000,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: true,
+                ..Default::default()
+            },
+            &price,
+        );
+        // 可计费输入 50 万 → 1 元；写入显式免费 → 共 1 元
+        assert_eq!(cost, 1_000_000);
     }
 
     #[test]
@@ -729,6 +989,9 @@ mod tests {
                 completion_tokens: 0,
                 cache_read_tokens: 50,
                 cache_write_tokens: 0,
+                cache_write_5m_tokens: 0,
+                cache_write_1h_tokens: 0,
+                cache_write_in_prompt: false,
             },
             &price,
         );
@@ -776,6 +1039,8 @@ mod tests {
                         input_per_1m: 999_000_000,
                         output_per_1m: 0,
                         cache_read_per_1m: 0,
+                        cache_write_5m_per_1m: None,
+                        cache_write_1h_per_1m: None,
                     },
                 )?;
                 // 再播一次：已存在的主键被忽略

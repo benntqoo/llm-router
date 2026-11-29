@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Instant;
 
+use axum::http::HeaderMap;
 use bytes::Bytes;
 use futures_util::Stream;
 use serde_json::Value;
@@ -37,8 +38,17 @@ pub struct UsageTokens {
     pub completion_tokens: i64,
     /// 缓存命中 token。
     pub cache_read_tokens: i64,
-    /// 缓存写入 token。
+    /// 缓存写入 token（**总数**）。
     pub cache_write_tokens: i64,
+    /// 缓存写入 token 中属 `5m` 档的部分（T29；02 §8.3.2）。
+    pub cache_write_5m_tokens: i64,
+    /// 缓存写入 token 中属 `1h` 档的部分（T29；02 §8.3.2）。
+    pub cache_write_1h_tokens: i64,
+    /// 缓存写入 token **是否已含在 `prompt_tokens` 里**（T29；02 §8.3.2）。
+    ///
+    /// OpenAI / Kimi 语义 = 是（官方：未缓存 + 缓存命中 + 缓存写入 = 总输入）；
+    /// Anthropic Messages 语义 = 否。**由来源字段判定，不做 provider 特判。**
+    pub cache_write_in_prompt: bool,
     /// 推理 token（MiniMax 特例）。
     pub reasoning_tokens: i64,
 }
@@ -110,6 +120,22 @@ pub fn parse_reported_usage(usage: &Value) -> Option<ReportedUsage> {
     };
     let pick = |a: i64, b: i64| if a != 0 { a } else { b };
 
+    // **缓存写入**（T29；02 §8.3.2）：
+    // - OpenAI / Kimi 风格 `prompt_tokens_details.cache_write_tokens`（或
+    //   `input_tokens_details.cache_write_tokens`）→ **已含在 `prompt_tokens` 里**；
+    // - Anthropic Messages 风格 `cache_creation_input_tokens` → **不含**。
+    // 两者都有时以 OpenAI 风格为准（我们的出站协议都是 OpenAI 语义）。
+    let openai_style_write = pick(
+        nested("prompt_tokens_details", "cache_write_tokens"),
+        nested("input_tokens_details", "cache_write_tokens"),
+    );
+    let anthropic_style_write = int("cache_creation_input_tokens");
+    let (cache_write_tokens, cache_write_in_prompt) = if openai_style_write > 0 {
+        (openai_style_write, true)
+    } else {
+        (anthropic_style_write, false)
+    };
+
     let prompt_reported = map.contains_key("prompt_tokens") || map.contains_key("input_tokens");
     let completion_reported =
         map.contains_key("completion_tokens") || map.contains_key("output_tokens");
@@ -122,7 +148,11 @@ pub fn parse_reported_usage(usage: &Value) -> Option<ReportedUsage> {
                 nested("prompt_tokens_details", "cached_tokens"),
                 nested("input_tokens_details", "cached_tokens"),
             ),
-            cache_write_tokens: int("cache_creation_input_tokens"),
+            cache_write_tokens,
+            // 分档在网关层做（要上游响应头 / 入站 ttl）；此处先都记 0。
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_write_in_prompt,
             reasoning_tokens: pick(
                 nested("completion_tokens_details", "reasoning_tokens"),
                 int("reasoning_tokens"),
@@ -141,6 +171,74 @@ pub fn parse_usage(response: &Value) -> Option<UsageTokens> {
 /// 从一个响应 JSON 里取 `usage`（含"哪些项真给了"）。
 pub fn parse_reported_usage_from_response(response: &Value) -> Option<ReportedUsage> {
     response.get("usage").and_then(parse_reported_usage)
+}
+
+/// 上游响应头里的**缓存写入分档**（T29；02 §8.3.2）。
+///
+/// Kimi 等厂商在响应头里直接给出本次各档写入的 token 数：
+/// `Msh-Usage-Cache-Write-Tokens-5m` / `Msh-Usage-Cache-Write-Tokens-1h`。
+/// 这是**权威来源**（能拆档），优先于入站声明的 TTL。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CacheWriteSplit {
+    /// `5m` 档写入 token（响应头没给 = `None`）。
+    pub tokens_5m: Option<i64>,
+    /// `1h` 档写入 token（响应头没给 = `None`）。
+    pub tokens_1h: Option<i64>,
+}
+
+impl CacheWriteSplit {
+    /// 从上游响应头解析（**大小写不敏感**；缺哪个就是 `None`）。
+    pub fn from_headers(headers: &HeaderMap) -> Self {
+        let read = |name: &str| -> Option<i64> {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|text| text.trim().parse::<i64>().ok())
+        };
+        Self {
+            tokens_5m: read("msh-usage-cache-write-tokens-5m"),
+            tokens_1h: read("msh-usage-cache-write-tokens-1h"),
+        }
+    }
+
+    /// 把「缓存写入总数」拆成 `5m` / `1h` 两档。
+    ///
+    /// 优先级（02 §8.3.2）：**响应头优先** → 入站声明的 `ttl` → **默认 `5m`**（官方默认 TTL）。
+    ///
+    /// 返回的两档之和**恒等于**写入总数：响应头只给一档、或与 usage 总量对不上时，
+    /// 差额归 `5m` 档（不留下「白送」的 token）。
+    pub fn split(&self, total: i64, ttl: Option<&str>) -> (i64, i64) {
+        let (mut tokens_5m, tokens_1h) = match (self.tokens_5m, self.tokens_1h) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => (a, 0),
+            (None, Some(b)) => (0, b),
+            (None, None) => {
+                if ttl.is_some_and(|t| t.eq_ignore_ascii_case("1h")) {
+                    (0, total)
+                } else {
+                    (total, 0)
+                }
+            }
+        };
+        let sum = tokens_5m + tokens_1h;
+        if sum < total {
+            tokens_5m += total - sum;
+        }
+        (tokens_5m, tokens_1h)
+    }
+}
+
+/// 把「缓存写入总数」按 TTL 拆成两档并写回 `tokens`（T29）。
+///
+/// 必须在 `resolve_tokens` **之后**调用——估算出来的 token 也要按同一规则拆档。
+pub fn apply_cache_write_split(
+    tokens: &mut UsageTokens,
+    split: &CacheWriteSplit,
+    ttl: Option<&str>,
+) {
+    let (tokens_5m, tokens_1h) = split.split(tokens.cache_write_tokens, ttl);
+    tokens.cache_write_5m_tokens = tokens_5m;
+    tokens.cache_write_1h_tokens = tokens_1h;
 }
 
 /// 汇总"上游回报的 usage"或"本地估算"的结果。
@@ -367,6 +465,11 @@ pub struct UsageContext {
     pub protocol: String,
     /// 请求提示词文本（估算输入 token 用）。
     pub prompt_text: String,
+    /// 客户端声明的**缓存 TTL**（Kimi 的 `prompt_cache_options.ttl`；T29）。
+    ///
+    /// 上游**没发**写价响应头时，用它决定写入归 `5m` 还是 `1h` 档；
+    /// 两者都缺 → 按官方默认 `5m`（02 §8.3.2）。
+    pub cache_write_ttl: Option<String>,
 }
 
 /// 流式用量采集：**旁路 tee**。
@@ -380,6 +483,8 @@ pub struct UsageTap<E> {
     sink: Arc<dyn UsageSink>,
     started: Instant,
     usage: Option<ReportedUsage>,
+    /// 上游响应头里的缓存写入分档（T29；02 §8.3.2）。
+    write_split: CacheWriteSplit,
     ttft_ms: Option<i64>,
     completion_text: String,
     completion_truncated: bool,
@@ -405,6 +510,7 @@ impl<E> UsageTap<E> {
         estimator: Arc<dyn TokenEstimator>,
         sink: Arc<dyn UsageSink>,
         started: Instant,
+        write_split: CacheWriteSplit,
     ) -> Self {
         Self {
             inner,
@@ -414,6 +520,7 @@ impl<E> UsageTap<E> {
             sink,
             started,
             usage: None,
+            write_split,
             ttft_ms: None,
             completion_text: String::new(),
             completion_truncated: false,
@@ -465,12 +572,18 @@ impl<E> UsageTap<E> {
 
     /// 汇总成一条用量记录。
     fn build_record(&self, status: UsageStatus) -> UsageRecord {
-        let (tokens, estimated) = resolve_tokens(
+        let (mut tokens, estimated) = resolve_tokens(
             self.usage,
             self.estimator.as_ref(),
             &self.ctx.upstream_model,
             &self.ctx.prompt_text,
             &self.completion_text,
+        );
+        // 缓存写入按 TTL 拆档（T29；02 §8.3.2）：响应头优先 → 入站 ttl → 默认 5m。
+        apply_cache_write_split(
+            &mut tokens,
+            &self.write_split,
+            self.ctx.cache_write_ttl.as_deref(),
         );
         UsageRecord {
             ts: crate::vault::now_secs(),
@@ -484,6 +597,9 @@ impl<E> UsageTap<E> {
             completion_tokens: tokens.completion_tokens,
             cache_read_tokens: tokens.cache_read_tokens,
             cache_write_tokens: tokens.cache_write_tokens,
+            cache_write_5m_tokens: tokens.cache_write_5m_tokens,
+            cache_write_1h_tokens: tokens.cache_write_1h_tokens,
+            cache_write_in_prompt: tokens.cache_write_in_prompt,
             reasoning_tokens: tokens.reasoning_tokens,
             estimated,
             ttft_ms: self.ttft_ms,
@@ -646,6 +762,7 @@ mod tests {
             upstream_model: "deepseek-chat".to_string(),
             protocol: PROTOCOL_OPENAI.to_string(),
             prompt_text: "hello".to_string(),
+            cache_write_ttl: None,
         }
     }
 
@@ -707,6 +824,74 @@ mod tests {
         assert_eq!(usage.cache_write_tokens, 6);
     }
 
+    // ── 缓存写入分档（T29；02 §8.3.2）──
+
+    #[test]
+    fn kimi_cache_write_field_is_parsed_and_marked_in_prompt() {
+        let value = serde_json::json!({
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 10,
+                      "prompt_tokens_details": {"cached_tokens": 100, "cache_write_tokens": 300}}
+        });
+        let usage = parse_usage(&value).expect("应解析出 usage");
+        assert_eq!(usage.cache_write_tokens, 300, "Kimi 的写量字段要采得到");
+        assert!(
+            usage.cache_write_in_prompt,
+            "OpenAI/Kimi 语义 → 写入已含在 prompt_tokens 里"
+        );
+    }
+
+    #[test]
+    fn anthropic_cache_creation_field_is_not_marked_in_prompt() {
+        let value = serde_json::json!({
+            "usage": {"input_tokens": 1000, "output_tokens": 10, "cache_creation_input_tokens": 300}
+        });
+        let usage = parse_usage(&value).expect("应解析出 usage");
+        assert_eq!(usage.cache_write_tokens, 300);
+        assert!(
+            !usage.cache_write_in_prompt,
+            "Anthropic 语义 → 写入不在 prompt_tokens 里"
+        );
+    }
+
+    #[test]
+    fn cache_write_split_prefers_response_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("msh-usage-cache-write-tokens-5m", "60".parse().unwrap());
+        headers.insert("Msh-Usage-Cache-Write-Tokens-1h", "40".parse().unwrap());
+        let split = CacheWriteSplit::from_headers(&headers);
+        assert_eq!(split.tokens_5m, Some(60), "响应头名大小写不敏感");
+        assert_eq!(split.tokens_1h, Some(40));
+        // 响应头优先于入站声明的 ttl
+        assert_eq!(split.split(100, Some("1h")), (60, 40));
+    }
+
+    #[test]
+    fn cache_write_split_falls_back_to_ttl_then_default_5m() {
+        let split = CacheWriteSplit::default();
+        // 无响应头 + 声明 1h → 全归 1h 档
+        assert_eq!(split.split(100, Some("1h")), (0, 100));
+        // 无响应头 + 声明 5m / 没声明 → 全归 5m 档（官方默认 TTL）
+        assert_eq!(split.split(100, Some("5m")), (100, 0));
+        assert_eq!(split.split(100, None), (100, 0));
+        // 响应头只给一档 → 差额归 5m 档（两档之和恒等于写入总数）
+        let one = CacheWriteSplit {
+            tokens_5m: Some(60),
+            tokens_1h: None,
+        };
+        assert_eq!(one.split(100, None), (100, 0));
+    }
+
+    #[test]
+    fn apply_split_writes_both_tiers() {
+        let mut tokens = UsageTokens {
+            cache_write_tokens: 100,
+            ..Default::default()
+        };
+        apply_cache_write_split(&mut tokens, &CacheWriteSplit::default(), Some("1h"));
+        assert_eq!(tokens.cache_write_5m_tokens, 0);
+        assert_eq!(tokens.cache_write_1h_tokens, 100);
+    }
+
     #[test]
     fn missing_usage_is_none() {
         assert!(parse_usage(&serde_json::json!({"id": "x"})).is_none());
@@ -764,6 +949,7 @@ mod tests {
             Arc::new(CharRatioEstimator),
             sink.clone(),
             Instant::now(),
+            CacheWriteSplit::default(),
         );
         let collected: Vec<_> = tap.collect::<Vec<_>>().await;
         assert_eq!(collected.len(), 2, "字节应原样转发");
@@ -794,6 +980,7 @@ mod tests {
             Arc::new(CharRatioEstimator),
             sink.clone(),
             Instant::now(),
+            CacheWriteSplit::default(),
         );
         let _ = tap.collect::<Vec<_>>().await;
 
@@ -816,6 +1003,7 @@ mod tests {
             Arc::new(CharRatioEstimator),
             sink.clone(),
             Instant::now(),
+            CacheWriteSplit::default(),
         );
         let _ = tap.collect::<Vec<_>>().await;
 
@@ -837,6 +1025,7 @@ mod tests {
             Arc::new(CharRatioEstimator),
             sink.clone(),
             Instant::now(),
+            CacheWriteSplit::default(),
         );
         let _ = tap.collect::<Vec<_>>().await;
 
@@ -859,6 +1048,7 @@ mod tests {
             Arc::new(CharRatioEstimator),
             sink.clone(),
             Instant::now(),
+            CacheWriteSplit::default(),
         );
         let _ = tap.collect::<Vec<_>>().await;
 
@@ -878,6 +1068,7 @@ mod tests {
                 Arc::new(CharRatioEstimator),
                 sink.clone(),
                 Instant::now(),
+                CacheWriteSplit::default(),
             );
             // 直接 drop：模拟客户端断连
         }

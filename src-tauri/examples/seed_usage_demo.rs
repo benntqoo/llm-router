@@ -130,6 +130,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 input_per_1m: 1_000_000,
                 output_per_1m: 2_000_000,
                 cache_read_per_1m: 100_000,
+                cache_write_5m_per_1m: None,
+                cache_write_1h_per_1m: None,
             },
         )
     })?;

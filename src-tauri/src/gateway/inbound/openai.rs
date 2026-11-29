@@ -45,6 +45,24 @@ pub fn parse_chat_request(body: Value) -> Result<ChatRequest, GatewayError> {
     Ok(ChatRequest { model, stream, raw: body })
 }
 
+/// 入站 body 里客户端声明的**缓存 TTL**（Kimi 的 `prompt_cache_options.ttl`；T29）。
+///
+/// 官方只支持 `5m` / `1h`；**其它值一律当作没声明** → 按默认 `5m` 计（02 §8.3.2）。
+/// 入站 body 原样保留（R-8）→ 这里能读到，**不需要改写任何字段**。
+pub fn cache_write_ttl(body: &Value) -> Option<String> {
+    let ttl = body
+        .get("prompt_cache_options")?
+        .get("ttl")?
+        .as_str()?
+        .trim()
+        .to_ascii_lowercase();
+    match ttl.as_str() {
+        "1h" => Some("1h".to_string()),
+        "5m" => Some("5m".to_string()),
+        _ => None,
+    }
+}
+
 /// `/v1/models` 响应条目（OpenAI 兼容）。
 #[derive(Debug, Clone, Serialize)]
 pub struct ModelEntry {
@@ -95,6 +113,32 @@ pub fn example_error_body(message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cache_write_ttl_is_read_from_the_raw_body() {
+        let body = serde_json::json!({
+            "model": "kimi-k3.1-pro",
+            "messages": [],
+            "prompt_cache_options": { "ttl": "1h" }
+        });
+        assert_eq!(cache_write_ttl(&body).as_deref(), Some("1h"));
+
+        let body = serde_json::json!({ "model": "m", "prompt_cache_options": { "ttl": "5m" } });
+        assert_eq!(cache_write_ttl(&body).as_deref(), Some("5m"));
+    }
+
+    #[test]
+    fn cache_write_ttl_is_none_when_not_declared_or_unsupported() {
+        // 没声明
+        let body = serde_json::json!({ "model": "m" });
+        assert_eq!(cache_write_ttl(&body), None);
+        // 官方只支持 5m / 1h，其它值当作没声明（按默认 5m）
+        let body = serde_json::json!({ "model": "m", "prompt_cache_options": { "ttl": "30m" } });
+        assert_eq!(cache_write_ttl(&body), None);
+        // 大小写不敏感
+        let body = serde_json::json!({ "model": "m", "prompt_cache_options": { "ttl": "1H" } });
+        assert_eq!(cache_write_ttl(&body).as_deref(), Some("1h"));
+    }
 
     #[test]
     fn parses_model_and_stream() {

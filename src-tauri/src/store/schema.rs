@@ -119,6 +119,9 @@ CREATE TABLE usage_log (
   completion_tokens INTEGER DEFAULT 0,
   cache_read_tokens INTEGER DEFAULT 0,
   cache_write_tokens INTEGER DEFAULT 0,
+  cache_write_5m_tokens INTEGER DEFAULT 0,  -- 缓存写入按 TTL 5m 档拆分（T29；02 §8.3.2）
+  cache_write_1h_tokens INTEGER DEFAULT 0,  -- 缓存写入按 TTL 1h 档拆分（T29；02 §8.3.2）
+  cache_write_in_prompt INTEGER NOT NULL DEFAULT 0, -- 1 = 写入 token 已含在 prompt_tokens 里（OpenAI/Kimi 语义）
   reasoning_tokens INTEGER DEFAULT 0,
   estimated     INTEGER NOT NULL DEFAULT 0,  -- 1 = 本地估算值，非上游回报
   ttft_ms       INTEGER,
@@ -194,9 +197,73 @@ CREATE TABLE price (
   input_per_1m  INTEGER,                 -- 单位 1e-6 元
   output_per_1m INTEGER,
   cache_read_per_1m INTEGER,
+  cache_write_5m_per_1m INTEGER,        -- 缓存写入价（TTL 5m 档）；NULL = 未配置 → 按输入价计
+  cache_write_1h_per_1m INTEGER,        -- 缓存写入价（TTL 1h 档）；NULL = 未配置 → 按输入价计
   PRIMARY KEY (provider, model_pattern)
 );
 "#;
+
+/// `price` 补缓存写入两档价列（T29；02 §8.3.2）。
+///
+/// 新库建表时已含该两列 → 幂等跳过；老库才真正 ALTER。
+pub const PRICE_ADD_CACHE_WRITE_COLUMNS: &str = "
+ALTER TABLE price ADD COLUMN cache_write_5m_per_1m INTEGER;
+ALTER TABLE price ADD COLUMN cache_write_1h_per_1m INTEGER;
+";
+
+/// `price` 回滚缓存写入两档价列（SQLite 3.35+ 支持 DROP COLUMN）。
+pub const PRICE_DROP_CACHE_WRITE_COLUMNS: &str = "
+ALTER TABLE price DROP COLUMN cache_write_1h_per_1m;
+ALTER TABLE price DROP COLUMN cache_write_5m_per_1m;
+";
+
+/// `usage_log` 补缓存写入分档列（T29；02 §8.3.2）。
+pub const USAGE_LOG_ADD_CACHE_WRITE_COLUMNS: &str = "
+ALTER TABLE usage_log ADD COLUMN cache_write_5m_tokens INTEGER DEFAULT 0;
+ALTER TABLE usage_log ADD COLUMN cache_write_1h_tokens INTEGER DEFAULT 0;
+ALTER TABLE usage_log ADD COLUMN cache_write_in_prompt INTEGER NOT NULL DEFAULT 0;
+";
+
+/// `usage_log` 回滚缓存写入分档列。
+pub const USAGE_LOG_DROP_CACHE_WRITE_COLUMNS: &str = "
+ALTER TABLE usage_log DROP COLUMN cache_write_in_prompt;
+ALTER TABLE usage_log DROP COLUMN cache_write_1h_tokens;
+ALTER TABLE usage_log DROP COLUMN cache_write_5m_tokens;
+";
+
+/// 某表是否已有某列。
+pub fn column_exists(conn: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// 幂等地给 `price` 补缓存写入两档价列。
+pub fn ensure_price_cache_write_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !column_exists(conn, "price", "cache_write_5m_per_1m")?
+        || !column_exists(conn, "price", "cache_write_1h_per_1m")?
+    {
+        conn.execute_batch(PRICE_ADD_CACHE_WRITE_COLUMNS)?;
+    }
+    Ok(())
+}
+
+/// 幂等地给 `usage_log` 补缓存写入分档列。
+pub fn ensure_usage_log_cache_write_columns(conn: &Connection) -> rusqlite::Result<()> {
+    if !column_exists(conn, "usage_log", "cache_write_5m_tokens")?
+        || !column_exists(conn, "usage_log", "cache_write_1h_tokens")?
+        || !column_exists(conn, "usage_log", "cache_write_in_prompt")?
+    {
+        conn.execute_batch(USAGE_LOG_ADD_CACHE_WRITE_COLUMNS)?;
+    }
+    Ok(())
+}
 
 /// 熔断状态：非 closed 的熔断/冷却记录（02 §2.3）。
 ///

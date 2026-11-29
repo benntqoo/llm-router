@@ -3,9 +3,11 @@ import test from "node:test";
 
 import {
   formatPrice,
+  formatWritePrice,
   MAX_DECIMALS,
   MICROS_PER_YUAN,
   microsToYuan,
+  parseWritePrice,
   yuanToMicros,
 } from "./format.ts";
 
@@ -61,4 +63,34 @@ test("往返一致（改价框里回填再存回去，数值不变）", () => {
 test("单价显示带单位", () => {
   assert.equal(formatPrice(13_500_000), "¥13.5 / 1M");
   assert.equal(formatPrice(0), "¥0 / 1M");
+});
+
+test("写档价：空 = 未配置（不是非法）", () => {
+  assert.deepEqual(parseWritePrice(""), { kind: "unset" });
+  assert.deepEqual(parseWritePrice("   "), { kind: "unset" });
+});
+
+test("写档价：填了具体单价", () => {
+  assert.deepEqual(parseWritePrice("13"), { kind: "value", micros: 13_000_000 });
+  assert.deepEqual(parseWritePrice("13.5"), {
+    kind: "value",
+    micros: 13_500_000,
+  });
+  // 显式 0 = 该档免费（**不是**未配置）
+  assert.deepEqual(parseWritePrice("0"), { kind: "value", micros: 0 });
+});
+
+test("写档价：非法输入一律拒绝", () => {
+  assert.deepEqual(parseWritePrice("-1"), { kind: "invalid" });
+  assert.deepEqual(parseWritePrice("abc"), { kind: "invalid" });
+  assert.deepEqual(parseWritePrice("1.5元"), { kind: "invalid" });
+  assert.deepEqual(parseWritePrice(`0.${"0".repeat(MAX_DECIMALS)}1`), {
+    kind: "invalid",
+  });
+});
+
+test("写档价显示：未配置 → 按输入价；已配置 → 照实显示", () => {
+  assert.equal(formatWritePrice(null, 13_000_000), "按输入价（¥13）");
+  assert.equal(formatWritePrice(26_000_000, 13_000_000), "¥26");
+  assert.equal(formatWritePrice(0, 13_000_000), "¥0");
 });

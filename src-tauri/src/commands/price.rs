@@ -40,6 +40,10 @@ pub fn price_list_of(state: &AppState) -> Result<Vec<PriceEntry>, String> {
 /// 写一条价目（同 `(provider, model_pattern)` 则覆盖），并重算该 provider 的历史成本。
 ///
 /// 返回**重算的历史行数**——改价后历史 `cost_micros` 会同步更新，不会停留在旧牌价上。
+///
+/// 两档缓存写价（`cache_write_5m_per_1m` / `cache_write_1h_per_1m`）是
+/// **`Option`**：`None` = **未配置 → 该档按输入价计**（02 §8.3.2）；
+/// `Some(0)` = 显式免费（该档不计费）。
 #[tauri::command]
 pub fn price_upsert(
     state: State<'_, AppState>,
@@ -48,6 +52,8 @@ pub fn price_upsert(
     input_per_1m: i64,
     output_per_1m: i64,
     cache_read_per_1m: i64,
+    cache_write_5m_per_1m: Option<i64>,
+    cache_write_1h_per_1m: Option<i64>,
 ) -> Result<usize, String> {
     price_upsert_of(
         &state,
@@ -56,10 +62,13 @@ pub fn price_upsert(
         input_per_1m,
         output_per_1m,
         cache_read_per_1m,
+        cache_write_5m_per_1m,
+        cache_write_1h_per_1m,
     )
 }
 
 /// 写一条价目（可测版本）。
+#[allow(clippy::too_many_arguments)]
 pub fn price_upsert_of(
     state: &AppState,
     provider: &str,
@@ -67,6 +76,8 @@ pub fn price_upsert_of(
     input_per_1m: i64,
     output_per_1m: i64,
     cache_read_per_1m: i64,
+    cache_write_5m_per_1m: Option<i64>,
+    cache_write_1h_per_1m: Option<i64>,
 ) -> Result<usize, String> {
     if provider.trim().is_empty() {
         return Err("provider 不能为空".to_string());
@@ -77,12 +88,18 @@ pub fn price_upsert_of(
     if input_per_1m < 0 || output_per_1m < 0 || cache_read_per_1m < 0 {
         return Err("单价不能为负".to_string());
     }
+    if cache_write_5m_per_1m.is_some_and(|v| v < 0) || cache_write_1h_per_1m.is_some_and(|v| v < 0)
+    {
+        return Err("单价不能为负".to_string());
+    }
     let entry = PriceEntry {
         provider: provider.to_string(),
         model_pattern: model_pattern.to_string(),
         input_per_1m,
         output_per_1m,
         cache_read_per_1m,
+        cache_write_5m_per_1m,
+        cache_write_1h_per_1m,
     };
     state
         .store
@@ -129,6 +146,11 @@ pub fn price_recompute_of(state: &AppState, provider: &str) -> Result<usize, Str
 /// 试算一次成本换算（不落库；供 UI 预览用）。
 ///
 /// 返回**成本 + 命中的那条价目**（02 §8.3.1）：`None` = 没命中价目 → **成本未知**，不是 0。
+///
+/// **缓存写入**（T29；02 §8.3.2）：`cache_write_tokens` 是本次写入的 token 数，
+/// `cache_write_ttl` 决定它归 `5m` 还是 `1h` 档（`None` → 按官方默认 `5m`）。
+/// 预览按 **OpenAI / Kimi 语义**（写入 token 已含在 `prompt_tokens` 里）计算——
+/// v1 全部出站渠道都是 OpenAI 协议，与真实采集到的行口径一致。
 #[tauri::command]
 pub fn price_preview(
     state: State<'_, AppState>,
@@ -138,6 +160,7 @@ pub fn price_preview(
     completion_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
+    cache_write_ttl: Option<String>,
 ) -> Result<Option<PricePreview>, String> {
     price_preview_of(
         &state,
@@ -147,6 +170,7 @@ pub fn price_preview(
         completion_tokens,
         cache_read_tokens,
         cache_write_tokens,
+        cache_write_ttl.as_deref(),
     )
 }
 
@@ -159,22 +183,33 @@ pub fn price_preview_of(
     completion_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
+    cache_write_ttl: Option<&str>,
 ) -> Result<Option<PricePreview>, String> {
     let hit = state
         .store
         .with_conn(|conn| lookup(conn, provider, model))
         .map_err(|e| e.to_string())?;
-    Ok(hit.map(|entry| PricePreview {
-        cost_micros: compute_cost_micros(
+    Ok(hit.map(|entry| {
+        // 拆档与真实采集同一套规则（无响应头 → 走入站 TTL / 默认 5m）
+        let split = crate::gateway::usage::CacheWriteSplit::default();
+        let (tokens_5m, tokens_1h) = split.split(cache_write_tokens, cache_write_ttl);
+        let cost_micros = compute_cost_micros(
             BillableTokens {
                 prompt_tokens,
                 completion_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
+                cache_write_5m_tokens: tokens_5m,
+                cache_write_1h_tokens: tokens_1h,
+                // OpenAI / Kimi 语义：写入 token 已含在 prompt_tokens 里
+                cache_write_in_prompt: cache_write_tokens > 0,
             },
             &entry,
-        ),
-        entry,
+        );
+        PricePreview {
+            cost_micros,
+            entry,
+        }
     }))
 }
 
@@ -235,6 +270,9 @@ mod tests {
             completion_tokens: completion,
             cache_read_tokens: cache_read,
             cache_write_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_write_in_prompt: false,
             reasoning_tokens: 0,
             estimated: false,
             ttft_ms: Some(120),
@@ -305,6 +343,8 @@ mod tests {
             5_000_000,
             8_000_000,
             40_000,
+            None,
+            None,
         )
         .expect("改价失败");
         assert_eq!(recomputed, 1, "应重算 1 行历史");
@@ -325,14 +365,21 @@ mod tests {
     #[test]
     fn invalid_price_input_is_rejected() {
         let (_dir, state) = app_state();
-        assert!(price_upsert_of(&state, "", "m", 1, 1, 1).is_err(), "空 provider 应报错");
         assert!(
-            price_upsert_of(&state, "p", "  ", 1, 1, 1).is_err(),
+            price_upsert_of(&state, "", "m", 1, 1, 1, None, None).is_err(),
+            "空 provider 应报错"
+        );
+        assert!(
+            price_upsert_of(&state, "p", "  ", 1, 1, 1, None, None).is_err(),
             "空 model_pattern 应报错"
         );
         assert!(
-            price_upsert_of(&state, "p", "m", -1, 1, 1).is_err(),
+            price_upsert_of(&state, "p", "m", -1, 1, 1, None, None).is_err(),
             "负单价应报错"
+        );
+        assert!(
+            price_upsert_of(&state, "p", "m", 1, 1, 1, Some(-1), None).is_err(),
+            "负写档价应报错"
         );
     }
 
@@ -340,9 +387,10 @@ mod tests {
     fn preview_matches_the_stored_computation() {
         let (_dir, state) = app_state();
         insert_usage(&state.store, &usage_record(1_000_000, 0, 0)).expect("写用量失败");
-        let preview = price_preview_of(&state, "deepseek", "deepseek-flash", 1_000_000, 0, 0, 0)
-            .expect("试算失败")
-            .expect("应命中价目");
+        let preview =
+            price_preview_of(&state, "deepseek", "deepseek-flash", 1_000_000, 0, 0, 0, None)
+                .expect("试算失败")
+                .expect("应命中价目");
         assert_eq!(Some(preview.cost_micros), stored_cost(&state)[0]);
         // 02 §8.3.1 口径 2：命中的那条 pattern 一起返回（前端不自己复刻匹配规则）
         assert_eq!(preview.entry.provider, "deepseek");
@@ -352,8 +400,48 @@ mod tests {
     #[test]
     fn preview_of_unknown_model_is_none() {
         let (_dir, state) = app_state();
-        let preview = price_preview_of(&state, "deepseek", "没有牌价的模型", 1_000_000, 0, 0, 0)
-            .expect("试算失败");
+        let preview =
+            price_preview_of(&state, "deepseek", "没有牌价的模型", 1_000_000, 0, 0, 0, None)
+                .expect("试算失败");
         assert!(preview.is_none(), "没命中价目 → None（未知），不是 0");
+    }
+
+    #[test]
+    fn preview_reflects_the_cache_write_tier() {
+        let (_dir, state) = app_state();
+        // kimi-k3.1-pro：输入 13、5m 写价 13、1h 写价 26（官方 2× 输入价）
+        let tier_5m = price_preview_of(
+            &state,
+            "kimi",
+            "kimi-k3.1-pro",
+            1_000_000,
+            0,
+            0,
+            1_000_000,
+            Some("5m"),
+        )
+        .expect("试算失败")
+        .expect("应命中价目");
+        let tier_1h = price_preview_of(
+            &state,
+            "kimi",
+            "kimi-k3.1-pro",
+            1_000_000,
+            0,
+            0,
+            1_000_000,
+            Some("1h"),
+        )
+        .expect("试算失败")
+        .expect("应命中价目");
+        // 写入已含在 prompt_tokens 里 → 可计费输入 = 100 万 - 100 万 = 0
+        assert_eq!(tier_5m.cost_micros, 13_000_000, "5m 档写入按 13 元/1M");
+        assert_eq!(
+            tier_1h.cost_micros, 26_000_000,
+            "1h 档写入按 26 元/1M（2× 输入价）"
+        );
+        // 命中的那条价目带两档写价（前端不自己复刻匹配规则）
+        assert_eq!(tier_1h.entry.cache_write_5m_per_1m, Some(13_000_000));
+        assert_eq!(tier_1h.entry.cache_write_1h_per_1m, Some(26_000_000));
     }
 }

@@ -26,8 +26,9 @@ use crate::gateway::outbound::{
 use crate::gateway::router::{RouteCandidate, RoutePlan};
 use crate::gateway::stream;
 use crate::gateway::usage::{
-    extract_completion_text, extract_prompt_text, parse_reported_usage_from_response,
-    resolve_tokens, TokenEstimator, UsageContext, UsageTap, PROTOCOL_OPENAI,
+    apply_cache_write_split, extract_completion_text, extract_prompt_text,
+    parse_reported_usage_from_response, resolve_tokens, CacheWriteSplit, TokenEstimator,
+    UsageContext, UsageTap, PROTOCOL_OPENAI,
 };
 use crate::providers;
 use crate::providers::adapter::{CallContext, OpenAIRequest, OutgoingCall, ProviderAdapter};
@@ -394,6 +395,8 @@ impl Forwarder {
             upstream_model: candidate.upstream_model.clone(),
             protocol: PROTOCOL_OPENAI.to_string(),
             prompt_text: extract_prompt_text(&request.raw),
+            // 客户端声明的缓存 TTL（T29；上游没发写价响应头时用它决定档位）
+            cache_write_ttl: crate::gateway::inbound::openai::cache_write_ttl(&request.raw),
         }
     }
 
@@ -417,6 +420,9 @@ impl Forwarder {
             completion_tokens: 0,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_write_in_prompt: false,
             reasoning_tokens: 0,
             estimated: false,
             ttft_ms: None,
@@ -458,6 +464,9 @@ impl Forwarder {
             candidate.channel_name, candidate.upstream_model
         ));
 
+        // 上游响应头里的缓存写入分档（T29；02 §8.3.2）——权威来源，能直接拆 5m / 1h。
+        let write_split = CacheWriteSplit::from_headers(&response.headers);
+
         match response.body {
             UpstreamBody::Buffered(bytes) => {
                 // P-3：MiniMax 可能 HTTP 200 但业务错误（解析 base_resp.status_code）
@@ -473,7 +482,12 @@ impl Forwarder {
                                     "retried": retried,
                                 }
                             });
-                            self.record_non_stream_success(usage_ctx, Some(&value), started);
+                            self.record_non_stream_success(
+                                usage_ctx,
+                                Some(&value),
+                                started,
+                                &write_split,
+                            );
                             return Ok(Response::builder()
                                 .status(business_error.http_status)
                                 .header("x-routed-via", routed_via)
@@ -483,7 +497,7 @@ impl Forwarder {
                     }
                 }
                 let parsed: Option<Value> = serde_json::from_slice(&bytes).ok();
-                self.record_non_stream_success(usage_ctx, parsed.as_ref(), started);
+                self.record_non_stream_success(usage_ctx, parsed.as_ref(), started, &write_split);
                 let builder = Response::builder()
                     .status(response.status)
                     .header("x-routed-via", routed_via);
@@ -507,6 +521,7 @@ impl Forwarder {
                     Arc::clone(&self.estimator),
                     Arc::clone(&self.usage_sink),
                     started,
+                    write_split,
                 );
                 let builder = Response::builder()
                     .status(response.status)
@@ -525,16 +540,19 @@ impl Forwarder {
         ctx: &UsageContext,
         body: Option<&Value>,
         started: Instant,
+        write_split: &CacheWriteSplit,
     ) {
         let upstream = body.and_then(parse_reported_usage_from_response);
         let completion = body.map(extract_completion_text).unwrap_or_default();
-        let (tokens, estimated) = resolve_tokens(
+        let (mut tokens, estimated) = resolve_tokens(
             upstream,
             self.estimator.as_ref(),
             &ctx.upstream_model,
             &ctx.prompt_text,
             &completion,
         );
+        // 缓存写入按 TTL 拆档（T29；02 §8.3.2）：响应头优先 → 入站 ttl → 默认 5m。
+        apply_cache_write_split(&mut tokens, write_split, ctx.cache_write_ttl.as_deref());
         self.usage_sink.record(UsageRecord {
             ts: crate::vault::now_secs(),
             client_key_id: ctx.client_key_id.clone(),
@@ -547,6 +565,9 @@ impl Forwarder {
             completion_tokens: tokens.completion_tokens,
             cache_read_tokens: tokens.cache_read_tokens,
             cache_write_tokens: tokens.cache_write_tokens,
+            cache_write_5m_tokens: tokens.cache_write_5m_tokens,
+            cache_write_1h_tokens: tokens.cache_write_1h_tokens,
+            cache_write_in_prompt: tokens.cache_write_in_prompt,
             reasoning_tokens: tokens.reasoning_tokens,
             estimated,
             // 非流式没有"首个 token"的概念

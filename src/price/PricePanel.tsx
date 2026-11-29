@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import Modal from "../ui/Modal";
-import { microsToYuan, yuanToMicros } from "./format";
+import {
+  formatWritePrice,
+  microsToYuan,
+  parseWritePrice,
+  yuanToMicros,
+} from "./format";
 import type { PriceEntry, PricePreview } from "./types";
 
 /** 一行编辑态的 key（`(provider, model_pattern)` 唯一）。 */
@@ -12,8 +17,26 @@ function rowKey(provider: string, pattern: string): string {
 
 /** 新增一行的空表单。 */
 function emptyDraft() {
-  return { provider: "", pattern: "", input: "", output: "", cache: "" };
+  return {
+    provider: "",
+    pattern: "",
+    input: "",
+    output: "",
+    cache: "",
+    write5m: "",
+    write1h: "",
+  };
 }
+
+/** 一行解析后的五档价（写价可为空 = 未配置）。 */
+type ParsedRow = {
+  /** 输入 / 输出 / 缓存命中三档（micros）。 */
+  prices: number[];
+  /** 缓存写入 5m 档（`null` = 未配置 → 按输入价计）。 */
+  write5m: number | null;
+  /** 缓存写入 1h 档（`null` = 未配置 → 按输入价计）。 */
+  write1h: number | null;
+};
 
 /**
  * 价目表面板（T28；02 §8.3.1）。
@@ -43,6 +66,8 @@ export default function PricePanel() {
     prompt: "1000",
     completion: "1000",
     cache: "0",
+    write: "0",
+    writeTtl: "5m" as "5m" | "1h",
   });
   const [preview, setPreview] = useState<PricePreview | null>(null);
   const [previewMiss, setPreviewMiss] = useState(false);
@@ -98,6 +123,9 @@ export default function PricePanel() {
       microsToYuan(row.input_per_1m),
       microsToYuan(row.output_per_1m),
       microsToYuan(row.cache_read_per_1m),
+      // 写档「未配置」→ 空串（空 = 未配置 = 按输入价计；02 §8.3.2）
+      row.cache_write_5m_per_1m === null ? "" : microsToYuan(row.cache_write_5m_per_1m),
+      row.cache_write_1h_per_1m === null ? "" : microsToYuan(row.cache_write_1h_per_1m),
     ];
 
   const setDraftValue = (row: PriceEntry, index: number, value: string) => {
@@ -121,19 +149,32 @@ export default function PricePanel() {
     });
   };
 
-  /** 三档单价 → micros；任一档非法就返回 null（**前端拦一道，后端也拒**）。 */
-  const parseTriple = (values: string[]): number[] | null => {
-    const parsed = values.map((value) => yuanToMicros(value));
+  /**
+   * 一行的五档价 → micros；任一档非法就返回 `null`（**前端拦一道，后端也拒**）。
+   *
+   * 两档写价：空 = **未配置**（`null` → 后端按输入价计）；非空非法 → 整行拒绝。
+   */
+  const parseRow = (values: string[]): ParsedRow | null => {
+    const parsed = values.slice(0, 3).map((value) => yuanToMicros(value));
     if (parsed.some((value) => value === null)) {
       return null;
     }
-    return parsed as number[];
+    const write5m = parseWritePrice(values[3] ?? "");
+    const write1h = parseWritePrice(values[4] ?? "");
+    if (write5m.kind === "invalid" || write1h.kind === "invalid") {
+      return null;
+    }
+    return {
+      prices: parsed as number[],
+      write5m: write5m.kind === "value" ? write5m.micros : null,
+      write1h: write1h.kind === "value" ? write1h.micros : null,
+    };
   };
 
   const save = async (row: PriceEntry) => {
     setError(null);
     setNotice(null);
-    const parsed = parseTriple(draftOf(row));
+    const parsed = parseRow(draftOf(row));
     if (!parsed) {
       setError("单价必须是非负数字（最多 6 位小数）");
       return;
@@ -143,9 +184,11 @@ export default function PricePanel() {
       const recomputed = await invoke<number>("price_upsert", {
         provider: row.provider,
         modelPattern: row.model_pattern,
-        inputPer1m: parsed[0],
-        outputPer1m: parsed[1],
-        cacheReadPer1m: parsed[2],
+        inputPer1m: parsed.prices[0],
+        outputPer1m: parsed.prices[1],
+        cacheReadPer1m: parsed.prices[2],
+        cacheWrite5mPer1m: parsed.write5m,
+        cacheWrite1hPer1m: parsed.write1h,
       });
       setNotice(
         `已保存「${row.provider} / ${row.model_pattern}」——已重算 ${recomputed} 行历史成本。`,
@@ -168,7 +211,13 @@ export default function PricePanel() {
       setError("provider 与 model_pattern 都不能为空");
       return;
     }
-    const parsed = parseTriple([draft.input, draft.output, draft.cache]);
+    const parsed = parseRow([
+      draft.input,
+      draft.output,
+      draft.cache,
+      draft.write5m,
+      draft.write1h,
+    ]);
     if (!parsed) {
       setError("单价必须是非负数字（最多 6 位小数）");
       return;
@@ -178,9 +227,11 @@ export default function PricePanel() {
       const recomputed = await invoke<number>("price_upsert", {
         provider,
         modelPattern: pattern,
-        inputPer1m: parsed[0],
-        outputPer1m: parsed[1],
-        cacheReadPer1m: parsed[2],
+        inputPer1m: parsed.prices[0],
+        outputPer1m: parsed.prices[1],
+        cacheReadPer1m: parsed.prices[2],
+        cacheWrite5mPer1m: parsed.write5m,
+        cacheWrite1hPer1m: parsed.write1h,
       });
       setNotice(
         `已保存「${provider} / ${pattern}」——已重算 ${recomputed} 行历史成本。`,
@@ -230,13 +281,16 @@ export default function PricePanel() {
     const prompt = Number.parseInt(calc.prompt, 10);
     const completion = Number.parseInt(calc.completion, 10);
     const cache = Number.parseInt(calc.cache, 10);
+    const write = Number.parseInt(calc.write, 10);
     if (
       !Number.isFinite(prompt) ||
       !Number.isFinite(completion) ||
       !Number.isFinite(cache) ||
+      !Number.isFinite(write) ||
       prompt < 0 ||
       completion < 0 ||
-      cache < 0
+      cache < 0 ||
+      write < 0
     ) {
       setError("token 数必须是非负整数");
       return;
@@ -248,7 +302,8 @@ export default function PricePanel() {
         promptTokens: prompt,
         completionTokens: completion,
         cacheReadTokens: cache,
-        cacheWriteTokens: 0,
+        cacheWriteTokens: write,
+        cacheWriteTtl: calc.writeTtl,
       });
       if (result) {
         setPreview(result);
@@ -267,6 +322,10 @@ export default function PricePanel() {
         单价单位：<strong>元 / 1M tokens</strong>。本表以元计价（按 USD 计价的渠道请自行折算后填）；
         <code>0</code> = 该档不计费；<code>*</code> 是通配符，不含 <code>*</code> 即精确匹配 ——
         模型名拼错就永远命不中（成本显示「未知」）。改价会立即重算该渠道的历史成本。
+        <br />
+        缓存写入按 TTL 分两档（<code>5m</code> / <code>1h</code>）：
+        <strong>留空 = 未配置 → 按输入价计</strong>，填 <code>0</code> = 该档免费
+        （与前三列的「空 = 0 = 不计费」语义**不同**，见 02 §8.3.2）。
       </p>
 
       <div className="row-inline">
@@ -334,6 +393,20 @@ export default function PricePanel() {
               保存
             </button>
           </div>
+          <div className="row-inline">
+            <input
+              type="text"
+              placeholder="缓存写入 5m 价（元，留空 = 按输入价）"
+              value={draft.write5m}
+              onChange={(e) => setDraft({ ...draft, write5m: e.target.value })}
+            />
+            <input
+              type="text"
+              placeholder="缓存写入 1h 价（元，留空 = 按输入价）"
+              value={draft.write1h}
+              onChange={(e) => setDraft({ ...draft, write1h: e.target.value })}
+            />
+          </div>
         </div>
       )}
 
@@ -342,67 +415,114 @@ export default function PricePanel() {
           <h3>
             {provider} <span className="muted">（{group.length} 行）</span>
           </h3>
-          <table className="price-table">
-            <thead>
-              <tr>
-                <th>model_pattern</th>
-                <th>输入（元 / 1M）</th>
-                <th>输出（元 / 1M）</th>
-                <th>缓存命中（元 / 1M）</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {group.map((row) => {
-                const values = draftOf(row);
-                const edited = drafts[rowKey(row.provider, row.model_pattern)] !== undefined;
-                return (
-                  <tr key={rowKey(row.provider, row.model_pattern)}>
-                    <td>
-                      <code>{row.model_pattern}</code>
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={values[0]}
-                        onChange={(e) => setDraftValue(row, 0, e.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={values[1]}
-                        onChange={(e) => setDraftValue(row, 1, e.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <input
-                        type="text"
-                        value={values[2]}
-                        onChange={(e) => setDraftValue(row, 2, e.target.value)}
-                      />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        disabled={busy || !edited}
-                        onClick={() => void save(row)}
-                      >
-                        保存
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => setDeleting(row)}
-                      >
-                        删除
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          <div className="table-scroll">
+            <table className="price-table">
+              <thead>
+                <tr>
+                  <th>model_pattern</th>
+                  <th>
+                    输入
+                    <br />
+                    <span className="muted">元 / 1M</span>
+                  </th>
+                  <th>
+                    输出
+                    <br />
+                    <span className="muted">元 / 1M</span>
+                  </th>
+                  <th>
+                    缓存命中
+                    <br />
+                    <span className="muted">元 / 1M</span>
+                  </th>
+                  <th>
+                    缓存写入 5m
+                    <br />
+                    <span className="muted">元 / 1M</span>
+                  </th>
+                  <th>
+                    缓存写入 1h
+                    <br />
+                    <span className="muted">元 / 1M</span>
+                  </th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                {group.map((row) => {
+                  const values = draftOf(row);
+                  const edited =
+                    drafts[rowKey(row.provider, row.model_pattern)] !== undefined;
+                  return (
+                    <tr key={rowKey(row.provider, row.model_pattern)}>
+                      <td>
+                        <code>{row.model_pattern}</code>
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={values[0]}
+                          onChange={(e) => setDraftValue(row, 0, e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={values[1]}
+                          onChange={(e) => setDraftValue(row, 1, e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={values[2]}
+                          onChange={(e) => setDraftValue(row, 2, e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={values[3]}
+                          placeholder={formatWritePrice(
+                            row.cache_write_5m_per_1m,
+                            row.input_per_1m,
+                          )}
+                          onChange={(e) => setDraftValue(row, 3, e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <input
+                          type="text"
+                          value={values[4]}
+                          placeholder={formatWritePrice(
+                            row.cache_write_1h_per_1m,
+                            row.input_per_1m,
+                          )}
+                          onChange={(e) => setDraftValue(row, 4, e.target.value)}
+                        />
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          disabled={busy || !edited}
+                          onClick={() => void save(row)}
+                        >
+                          保存
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => setDeleting(row)}
+                        >
+                          删除
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       ))}
 
@@ -415,6 +535,10 @@ export default function PricePanel() {
         <p className="muted">
           看某个模型名到底命中了<strong>哪条 pattern</strong>（命中哪条就按哪条计价；
           没命中 = 成本未知，不是 ¥0）。
+          <br />
+          缓存写入按 <strong>OpenAI / Kimi 语义</strong>试算：写入 token
+          <strong>已含在输入 token 里</strong>（会从可计费输入里扣掉，避免双计），
+          并按所选 TTL 档取写价（该档未配置 → 按输入价计）。
         </p>
         <div className="row-inline">
           <input
@@ -448,6 +572,21 @@ export default function PricePanel() {
             value={calc.cache}
             onChange={(e) => setCalc({ ...calc, cache: e.target.value })}
           />
+          <input
+            type="text"
+            placeholder="缓存写入 token"
+            value={calc.write}
+            onChange={(e) => setCalc({ ...calc, write: e.target.value })}
+          />
+          <select
+            value={calc.writeTtl}
+            onChange={(e) =>
+              setCalc({ ...calc, writeTtl: e.target.value as "5m" | "1h" })
+            }
+          >
+            <option value="5m">写入 TTL 5m</option>
+            <option value="1h">写入 TTL 1h</option>
+          </select>
           <button type="button" onClick={() => void runPreview()}>
             试算
           </button>

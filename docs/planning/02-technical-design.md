@@ -1572,18 +1572,26 @@ spec → **`SiteTemplate`**（02 §7.1.1 的同一套结构）→ 交给**已验
 - 命中多条时取**最具体**的一条：① 通配符个数少者优先 ② 字面量长度长者优先 ③ 仍相同则按 pattern 字典序取小者。
 - `provider` 取渠道的 `channel.provider`（预设标识：`deepseek` / `kimi` / `glm` / `dashscope` / `minimax_cn` / `minimax_intl` / `siliconflow`）。
 
-**换算公式**（`cost_micros`，单位 1e-6 元）：
+**换算公式**（`cost_micros`，单位 1e-6 元；**T29 起按 TTL 分档计价缓存写入**）：
 
 ```
-可计费输入 = prompt_tokens - cache_read_tokens
-cost_micros = round( ( 可计费输入   × input_per_1m
+写入扣减   = ( 缓存写入是否已含在 prompt_tokens ? 缓存写入总数 : 0 )
+可计费输入 = max( 0, prompt_tokens - cache_read_tokens - 写入扣减 )
+写价(档)   = 该档写价 ?? input_per_1m        ← 未配置 = 沿用「按输入价计」
+cost_micros = round( ( 可计费输入     × input_per_1m
                      + completion_tokens × output_per_1m
                      + cache_read_tokens  × cache_read_per_1m
-                     + cache_write_tokens × input_per_1m ) / 1_000_000 )
+                     + cache_write_5m_tokens × write_5m_per_1m
+                     + cache_write_1h_tokens × write_1h_per_1m ) / 1_000_000 )
 ```
 
 - **缓存命中 token 有独立档价，只按该档计一次**——它已经含在 `prompt_tokens` 里，不能再按输入价重复计一遍。
-- 价目表**没有独立的缓存写入档**（`price` 表只有三列），故**缓存写入按输入价计**。
+- **缓存写入分两档**（`5m` / `1h`）：Kimi K3 系列官方把缓存写入按 TTL 单列计费（`5m` = 输入价、`1h` = **2× 输入价**）→
+  价目表加 `cache_write_5m_per_1m` / `cache_write_1h_per_1m` 两列表达（**通用两档**，不绑死 Kimi）。
+  详见 **§8.3.2**。
+- **写入扣减防双计**：Kimi 的 `prompt_tokens` **含**缓存读写（官方：未缓存 + 缓存命中 + 缓存写入 = 总输入）→
+  若不扣，写入 token 会被算两次（一次混在可计费输入里按输入价、一次作为独立写入项）。
+  「是否已含在 `prompt_tokens` 里」由**来源字段**判定，**不做 provider 特判**（§8.3.2）。
 - 四舍五入在**总额**上做一次（不逐项舍入），避免多次舍入累积误差。
 
 **空值语义**（`0` 与 `NULL` 必须可区分）：
@@ -1593,6 +1601,10 @@ cost_micros = round( ( 可计费输入   × input_per_1m
 | 命中价目且算出金额 | 整数 | 已知成本 |
 | 命中价目但某档单价为 `NULL` | 该档按 0 计（**`NULL` ≡ 0 = 该档不计费**） | 免费档 |
 | **没命中任何价目** | **NULL** | **未知（未配置牌价）**，不是 0 |
+
+> ⚠ **例外**：T29 起新增的**缓存写入两档**（`cache_write_5m_per_1m` / `cache_write_1h_per_1m`）
+> **空值语义不同** —— `NULL` = **未配置 → 该档按输入价计**（不是免费！），`0` = 显式免费。
+> 见 **§8.3.2**。
 
 **估算行照样算成本**：上游没回 usage、由 tiktoken 估算的行（`estimated=1`）**照样算** `cost_micros`——
 该行已用 `estimated=1` 标明含非上游原样的数，不必再用 NULL 表达不确定。
@@ -1607,7 +1619,7 @@ cost_micros = round( ( 可计费输入   × input_per_1m
 | provider | 官方来源 | 备注 |
 |---|---|---|
 | `deepseek` | `api-docs.deepseek.com/zh-cn/quick_start/pricing` | **峰谷定价**：空闲价 = 高峰价的一半（高峰 = 周一至周五 9:00–12:00、14:00–18:00）。表里存**高峰价**（列表价），空闲时段实际约一半 |
-| `kimi` | **`www.kimi.com/resources/kimi-k3-1-pro-pricing`**（Kimi 官网定价说明页，内嵌静态价表）；交叉验证 `help.aliyun.com/zh/model-studio/kimi-k3-1-pro`（百炼上架同模型，CNY 静态表） | 单档价。**2026-11-29 复核**：`kimi-k3.1-pro` = 输入 13 / 输出 68 / 缓存命中 1.3（元每百万 tokens）→ **与预填行一致，未改**（留档 `docs/reviews/2026-11-29-kimi-price-verify.md`）。⚠ `platform.kimi.com/docs/pricing/chat` 的**价格表是客户端渲染、抓不到** → 不要把它当取证入口 |
+| `kimi` | **`www.kimi.com/resources/kimi-k3-1-pro-pricing`**（Kimi 官网定价说明页，内嵌静态价表）；交叉验证 `help.aliyun.com/zh/model-studio/kimi-k3-1-pro`（百炼上架同模型，CNY 静态表）；缓存写入档另见 `platform.kimi.com/docs/guide/context-caching.md`（官方上下文缓存文档） | 单档价。**2026-11-29 复核**：`kimi-k3.1-pro` = 输入 13 / 输出 68 / 缓存命中 1.3（元每百万 tokens）→ **与预填行一致，未改**（留档 `docs/reviews/2026-11-29-kimi-price-verify.md`）。**缓存写入按 TTL 分两档**：`5m` = 输入价（13）、`1h` = **2× 输入价**（26）→ **T29 起这两档预填进价目表**（§8.3.2）。⚠ `platform.kimi.com/docs/pricing/chat` 的**价格表是客户端渲染、抓不到** → 不要把它当取证入口 |
 | `glm` | `docs.bigmodel.cn/cn/guide/start/pricing` | **分段计价**（按单次请求的输入长度分档，GLM-4.7 还要看输出长度）；表里存**第一档**（输入 <32K）。**pattern 须照抄官方 Model Code**（`glm-5.3-flash` / `glm-5.3-flashx` / `glm-5.3-flashx-legal`，**无多余连字符**）——pattern 不含 `*` 即精确匹配，拼错则永不命中 |
 | `dashscope` | `bailian.console.aliyun.com` 模型价格页 | **取主列表价**（不取限时 8 折）：`qwen3.7-plus` = 输入 2 / 输出 8 / 缓存命中 0.4（元每百万 tokens）；`qwen-plus` 取「输入 ≤128k」档；思考模式另有一档 |
 | `minimax_cn` | `platform.minimax.cn/docs/guides/pricing-paygo` | MiniMax-M3 的「≤512K 输入」档（永久五折后的现价） |
@@ -1618,13 +1630,7 @@ cost_micros = round( ( 可计费输入   × input_per_1m
 - 价目表是**单一价目快照**，**厂商调价不会自动跟随**——每条都可编辑，改一下即可。
 - **补播机制**：预填牌价会随版本增补，但**改常量只对新建库生效**（迁移 v8 只在首次建库时跑一次）→ 已有库靠**新增迁移**补播（v9：`INSERT OR IGNORE` 重播全表 + 清掉已失效的 pattern 行）。补播同样是 `INSERT OR IGNORE`，**不覆盖用户改过的价**。
 - **分段 / 峰谷 / 优先级服务（priority 1.5 倍）等多档定价无法用"每模型一组三价"表达**，本表只取一档；真实账单以厂商为准。
-- **Kimi K3 系列的「缓存写入」官方按 TTL 分两档单列计费**（`5m` = 输入价、`1h` = **2× 输入价**），而本表**只有三档**（无独立缓存写档）→ 缓存写入按输入价计。**本工具口径（已知限制，2026-11-29 头头裁决取「声明式」方案）**：
-  - **默认情形金额准确** —— 官方**默认 TTL 是 `5m`**，其写入价 = 输入价；
-  - **触发条件** —— 客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 原样透传、网关不拦）时，该段缓存写入成本**低估约一半**；
-  - **影响面** —— 只影响**成本显示**（`cost_micros` / 聚合 / 图表），**不影响**路由、流式、熔断等功能；**预算告警会偏晚**（低估 → 不误报，但可能漏报超预算）；
-  - **另一处采集缺口** —— 网关只认 Anthropic 的 `cache_creation_input_tokens`（`gateway/usage.rs:125`），**Kimi 的 `usage.prompt_tokens_details.cache_write_tokens` 采不到** → 那部分 token 混在 `prompt_tokens` 里按输入价计（5m 恰好对、1h 低估）；
-  - **精确修法（方案 A）已备好但未排期** —— 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md`；头头 2026-11-29 **预先裁决**：将来若触发，价目表按「**通用两档写价**」表达（加 `cache_write_5m` / `cache_write_1h` 两列），不做 Kimi 专用最小改动；账本 **#25**（🟡 挂起，含重开触发线）。
-  - 证据与候选修法见 `docs/reviews/2026-11-29-kimi-price-verify.md` §4。
+- **Kimi K3 系列的「缓存写入」官方按 TTL 分两档单列计费**（`5m` = 输入价、`1h` = **2× 输入价**）—— **T29 起已按档精确计价**：价目表加 `cache_write_5m_per_1m` / `cache_write_1h_per_1m` 两列，公式按 TTL 分档计（口径见 **§8.3.2**）。此前记为已知限制（「声明式」口径：默认 `5m` 准确、客户端显式 `ttl="1h"` 时低估约一半、只影响成本显示、预算告警偏晚），**该限制已解除**；连带的**采集缺口**（网关只认 Anthropic 的 `cache_creation_input_tokens`、采不到 Kimi 的 `prompt_tokens_details.cache_write_tokens`）**一并补上**。仍未覆盖的只剩「厂商将来加第三档 TTL」——两列形状表达不了（同族限制）。证据：`docs/reviews/2026-11-29-kimi-price-verify.md` §4 + 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md`。
 - 口径假定 **`prompt_tokens` 含缓存命中 token**（OpenAI 语义）。v1 全部出站渠道均为 OpenAI 协议，满足该假定；
   将来接入 Anthropic 协议上游（v2）时，须先把 `cache_read_tokens` 并入 `prompt_tokens` 再入库，否则会**低估**输入成本。
 - `minimax_intl`（国际站）按 **USD** 计价，本表以元计价、**不做汇率折算** → 预填**不覆盖**该 provider
@@ -1664,6 +1670,62 @@ cost_micros = round( ( 可计费输入   × input_per_1m
   → 前端读 `row.model_pattern` / `preview.cost_micros` / `preview.entry.model_pattern`（与 `src/usage/types.ts` 同一路子）。
 - **两条规则不一样**：入参走**宏**、返回走**serde** → **别拿返回体的写法去写入参**。
 - 证据：`docs/reviews/T28-price-table-ui.md` §3（源码实证 + 运行时正反证）。
+
+#### 8.3.2 缓存写入分档计价（T29）
+
+**问题**：Kimi K3 系列官方把「缓存写入」按 TTL **分两档单列计费**（`5m` = 输入价、`1h` = **2× 输入价**），
+而本价目表原先只有三档 → 缓存写入一律按输入价计 → **客户端显式传 `prompt_cache_options.ttl="1h"` 时该段成本低估约一半**。
+（账本 #24 → 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` → 头头裁决：**方案 A 精确修**，
+价目表按「**通用两档写价**」表达，`cache_write_5m_per_1m` + `cache_write_1h_per_1m` 两列。）
+
+**价目表形状**：`price` 表在原三列之外加两列（单位同前，1e-6 元 / 1M tokens）：
+
+| 列 | 语义 |
+|---|---|
+| `cache_write_5m_per_1m` | 缓存写入价（TTL = `5m` 档） |
+| `cache_write_1h_per_1m` | 缓存写入价（TTL = `1h` 档） |
+
+**这两列的空值语义与既有三列不同，必须分清**（T29 引入）：
+
+| 值 | 含义 |
+|---|---|
+| `NULL`（未配置） | **该档缓存写入按输入价计**——沿用本节原有口径，**保证迁移前后历史成本不变**（绝大多数厂商的缓存写入价就等于输入价） |
+| `0`（显式填 0） | **该档不计费**（免费缓存写入） |
+| `> 0` | 该档单价 |
+
+> 既有三列仍是「`NULL` ≡ `0` = 该档不计费」——**只有新增的两列区分 `NULL` 与 `0`**。
+> 理由：若把 `NULL` 也当成 0，则**没配写档的厂商缓存写入会变成免费**（成本被低估），
+> 且迁移会把历史行成本改掉——两者都不可接受。
+
+**「写入是否已含在 `prompt_tokens`」的判定**（防双计的核心，**按来源字段判、不做 provider 特判**）：
+
+| 来源字段 | 语义 | 是否已含在 `prompt_tokens` |
+|---|---|---|
+| `usage.prompt_tokens_details.cache_write_tokens` / `usage.input_tokens_details.cache_write_tokens`（OpenAI / Kimi 语义） | 缓存读写与未缓存部分**互斥，三者之和 = 总输入** | **已含** → 要从可计费输入里扣 |
+| `usage.cache_creation_input_tokens`（Anthropic Messages 语义） | `input_tokens` **不含**缓存读写 | **不含** → 不扣 |
+
+→ 用一个显式标记 `cache_write_in_prompt` 承载（落库到 `usage_log`），**不按 provider 特判**。
+（v1 全部出站渠道均为 OpenAI 协议；标记留对是为了 v2 接 Anthropic 时不必重写公式。）
+
+**TTL 档来源优先级**（三选一，逐级回退）：
+
+1. **上游响应头** `Msh-Usage-Cache-Write-Tokens-5m` / `Msh-Usage-Cache-Write-Tokens-1h`
+   ——**权威**（直接给出本次各档写入的 token 数；响应头在网关里已可得）；
+2. **入站声明** `prompt_cache_options.ttl`（客户端声明，R-8 原样透传；官方只支持 `5m` / `1h`）；
+3. 两者都缺 → **按 `5m`**（官方默认 TTL）。
+
+→ 两档之和恒等于写入总数（响应头只给一档时，另一档记 0；差额归 `5m` 档），
+保证「扣减的总数」与「计费的两档」始终一致。
+
+**历史行迁移语义**（`usage_log` 老行）：老行只有一个 `cache_write_tokens` 总数、无 TTL 拆分 →
+**一律归 `5m` 档**（`5m` 写入价 = 输入价 = 老口径）→ **迁移前后 `cost_micros` 逐行不变**，
+历史行**不需要重算**、账目连续。归 `1h` 档或丢弃都会让老行成本跳变——一律不做。
+
+**采集缺口已补**：网关原先只认 Anthropic 的 `cache_creation_input_tokens`（Kimi 的字段采不到）
+→ T29 起**同时**解析 OpenAI/Kimi 风格的 `prompt_tokens_details.cache_write_tokens`。
+
+**边界**：只支持 `5m` / `1h` **两档**（厂商再加档就表达不了，同族限制）；
+预填只覆盖 **Kimi** 三行（有官方写价），其余厂商两列留 `NULL` → 行为与今天一致。
 
 ### 8.4 聚合与图表口径（T14）
 
@@ -1922,3 +1984,4 @@ python scripts/security_check.py `
 | v0.39 | 2026-11-29 | **Kimi K3.1 Pro 官方牌价复核（账本 #23，零产品代码改动）**：① **§8.3 牌价来源表 `kimi` 行换入口**——原行指向 `platform.kimi.com/docs/pricing/chat`，但**该页价格表是客户端渲染、抓不到**（`<table>` 在、`<td>` 数为 0）→ 改为**可实抓**的 **`www.kimi.com/resources/kimi-k3-1-pro-pricing`**（Kimi 官网定价说明页，内嵌静态价表）+ 交叉验证 `help.aliyun.com/zh/model-studio/kimi-k3-1-pro`（百炼上架同模型，CNY 静态表），备注写明「2026-11-29 复核：`kimi-k3.1-pro` = 13 / 68 / 1.3 元每百万 tokens，**与预填行一致、未改**」；② **§8.3 已知限制新增一条**——Kimi K3 系列官方把「**缓存写入**」按 TTL 分两档单列计费（`5m` = 输入价、`1h` = **2× 输入价**），本价目表**只有三档** → 缓存写入按输入价计；**官方默认 TTL 是 `5m`** → 该情形金额正确；**客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 透传、不拦）时，缓存写入那一段成本低估约一半** → 修法涉及价目表加第四档 + usage 采集加字段 = **schema / 口径变更 → 不自行裁决**，记为账本 **#24**；③ **预填值与三个官方一手来源逐项一致**（厂商官网定价页 / 百炼官方文档站 / 厂商新闻稿）→ **价目表零改动、零 schema 改动、零迁移**；留档 `docs/reviews/2026-11-29-kimi-price-verify.md` |
 | v0.40 | 2026-11-29 | **Kimi 缓存写入计价缺口的「声明式」口径（账本 #24）**：① **§8.3 已知限制写全** —— Kimi K3 的缓存写入官方按 TTL 分两档（`5m` = 输入价、`1h` = **2× 输入价**），本表只有三档 → 缓存写入按输入价计；**默认情形准确**（官方默认 TTL = `5m`）；**触发条件** = 客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 透传、不拦）→ 该段成本**低估约一半**；**只影响成本显示**、不影响功能；**预算告警会偏晚**（低估 → 不误报，但可能漏报超预算）；② **采集缺口一并记录** —— 网关只认 Anthropic 的 `cache_creation_input_tokens`，Kimi 的 `usage.prompt_tokens_details.cache_write_tokens` 采不到；③ **精确修（方案 A）备齐但不排期** —— 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` 备齐了事实基线、**三个关键设计陷阱**（只补解析会**双计**、因为 Kimi 的 `prompt_tokens` 含缓存读写而现有公式只扣缓存命中；历史行迁移语义：老行归 5m 档才能保持迁移前后成本不变；TTL 档来源优先级：上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 权威、入站 `prompt_cache_options.ttl` 兜底）、影响面与验收判据；头头 2026-11-29 **预先裁决**：将来若触发，价目表按「**通用两档写价**」表达（加 `cache_write_5m` / `cache_write_1h` 两列），不做 Kimi 专用最小改动；④ **本轮零产品代码改动、零 schema 改动、零迁移**；裁决与处置见提案 §8 与 `HANDOFF.md` §8 #24 / #25 |
 | v0.41 | 2026-11-29 | **T28 价目表编辑 UI 落地（账本 #17）**：① **§8.3.1 新增「价目表编辑 UI」节**（四条实现口径：定点字符串换算不丢精度 / 命中哪条 pattern 由后端给 / 改价必须回执「已重算 N 行」/ 空值语义照搬「0 = 不计费、没命中 = 未知」）+ **§6.7 运维组加「价目表」**（组内顺序 熔断 → 价目表 → 用量，价目表是成本的上游）；② **新增「IPC 调用约定」段（实测钉死，新增 IPC 按此核对）** —— **入参 = camelCase**（`#[tauri::command]` 宏默认 `argument_case: Camel`，用 `heck` 的 `to_lower_camel_case()` 转换；**`input_per_1m` → `inputPer1m`，不是 `inputPer1M`**——heck 以非字母数字切词，`1m` 是一段、数字开头 `capitalize` 不变）、**返回体 = snake_case**（serde 默认，`PriceEntry` / `PricePreview` 无 `rename_all`）→ **两条规则不一样，别拿返回体的写法去写入参**；证据 = 编译 `heck` 0.5.0 真实源码的源码实证 + 真机运行时正反证（camelCase 成功 / snake_case 被拒：`missing required key promptTokens`）；③ **后端只扩 `price_preview` 的返回形状** —— `Option<i64>` → `Option<PricePreview>{ cost_micros, entry }`（带上命中的那条价目 → 前端**不自己复刻** `matches_pattern`，不造第二份匹配真值）；**其余 4 个 `price_*` IPC 不动、不改 schema、不加迁移**；④ **前端新增 `src/price/`**（`types.ts` / `format.ts` 纯函数 / `PricePanel.tsx` / `price.test.ts`）+ 挂进「运维」组；⑤ **真机验收 10 条判据全绿**（本机鼠标被屏蔽 → 走 **WebView2 CDP** 精确驱动真实 UI，证据见留档）；**改价 → 历史成本重算 → 用量统计面板跟上**整条链路实测通过（延迟 1757 ms，因该面板每 5 s 轮询刷新）；⑥ **副作用零** —— 验收用的一次性探针行全部删除，库与 UI 回到操作前状态（`price` 48 行、成本全 NULL）；留档 `docs/reviews/T28-price-table-ui.md` |
+| v0.42 | 2026-11-29 | **T29 缓存写入分档计价（通用两档写价；账本 #25）**：① **新增 §8.3.2「缓存写入分档计价」** —— Kimi K3 官方把缓存写入按 TTL 分两档单列计费（`5m` = 输入价、`1h` = **2× 输入价**），价目表加 `cache_write_5m_per_1m` / `cache_write_1h_per_1m` **两列**（**通用两档，不绑死 Kimi**）；② **两列的空值语义与既有三列不同** —— **`NULL` = 未配置 → 该档按输入价计**（沿用旧口径、**保证迁移前后历史成本不变**）、**`0` = 显式免费**、`> 0` = 该档单价（既有三列仍是 `NULL ≡ 0 = 不计费`）—— 若把 `NULL` 当 0，**没配写档的厂商缓存写入会变成免费**（成本被低估）且迁移会改掉历史数字；③ **换算公式改写** —— 可计费输入要**扣掉写入**（`prompt_tokens - cache_read - (写入是否已含在 prompt_tokens ? 写入总数 : 0)`），否则写入 token 被算两次；**「是否已含」按来源字段判定、不做 provider 特判**（OpenAI/Kimi 风格的 `prompt_tokens_details.cache_write_tokens` → 已含 → 扣；Anthropic 风格的 `cache_creation_input_tokens` → 不含 → 不扣），用显式标记 `cache_write_in_prompt` 承载（**v2 接 Anthropic 时不必重写公式**）；④ **TTL 档来源优先级** —— **上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 优先** → **入站 `prompt_cache_options.ttl` 兜底** → 都缺按 **`5m`**（官方默认）；两档之和恒等于写入总数；⑤ **历史行迁移语义** —— 老行只有一个写入总数、无 TTL 拆分 → **一律归 `5m` 档**（写入价 = 输入价 = 老口径）→ **迁移前后 `cost_micros` 逐行不变**，历史行不重算、账目连续；⑥ **采集缺口一并补上** —— 网关原先只认 Anthropic 的 `cache_creation_input_tokens`（Kimi 的字段采不到），T29 起**同时**解析 OpenAI/Kimi 风格字段；⑦ **迁移 v10** —— `price` 加两列 + `usage_log` 加三列（`cache_write_5m_tokens` / `cache_write_1h_tokens` / `cache_write_in_prompt`）+ 老行归 5m + 补播 Kimi 三行写价（**不覆盖用户改过的价**）；⑧ **前端同步** —— T28 的价目表面板加两列（可填可存、存后回执「已重算 N 行历史成本」）；**方案来自头头预先裁决**（提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` §8 Q2「通用两档写价」，**不重复裁决**） |

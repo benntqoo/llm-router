@@ -11,7 +11,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header::CONTENT_TYPE, Request, StatusCode, Uri};
+use axum::http::{header::CONTENT_TYPE, HeaderMap, Request, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
 use axum::Router;
@@ -57,6 +57,18 @@ const STREAM_BODY: &str = concat!(
     "data: {\"id\":\"chunk-2\",\"choices\":[],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":9}}\n\n",
     "data: [DONE]\n\n",
 );
+
+/// T29：模拟 Kimi 响应 —— `prompt_tokens` **含**缓存命中与缓存写入
+/// （官方：未缓存 + 缓存命中 + 缓存写入 = 总输入），并带 `cache_write_tokens` 明细。
+///
+/// - `prompt_tokens` = 1_000_000（= 普通 500_000 + 缓存命中 200_000 + 缓存写入 300_000）
+/// - `completion_tokens` = 100_000
+/// - `cached_tokens` = 200_000（缓存命中）
+/// - `cache_write_tokens` = 300_000（缓存写入总数）
+const KIMI_WRITE_BODY: &str = r#"{"id":"chatcmpl-kimiwrite","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000,"cache_write_tokens":300000}}}"#;
+
+/// T29：模拟 Kimi 响应（**不带**写价响应头）—— 用于验证「入站 ttl → 默认 5m」的回落。
+const KIMI_WRITE_NO_HDR_BODY: &str = r#"{"id":"chatcmpl-kimiwrite-nohdr","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000,"cache_write_tokens":300000}}}"#;
 
 async fn mock_handler(
     axum::extract::State(state): axum::extract::State<Arc<MockState>>,
@@ -119,6 +131,21 @@ async fn mock_handler(
                 ("x-ratelimit-remaining-requests", "0"),
             ],
             "slow down",
+        )
+            .into_response(),
+        // T29：带写价响应头（能拆档）→ 权威来源
+        "kimiwrite" => {
+            let mut headers = HeaderMap::new();
+            headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+            headers.insert("msh-usage-cache-write-tokens-5m", "100000".parse().unwrap());
+            headers.insert("msh-usage-cache-write-tokens-1h", "200000".parse().unwrap());
+            (StatusCode::OK, headers, KIMI_WRITE_BODY).into_response()
+        }
+        // T29：**不带**写价响应头 → 回落到入站 ttl / 默认 5m
+        "kimiwritenohdr" => (
+            StatusCode::OK,
+            [(CONTENT_TYPE, "application/json")],
+            KIMI_WRITE_NO_HDR_BODY,
         )
             .into_response(),
         "fail500" => (StatusCode::INTERNAL_SERVER_ERROR, "upstream boom").into_response(),
@@ -258,6 +285,39 @@ async fn chat_with_prompt(f: &Fixture, model: &str, stream: bool, prompt: &str) 
         .expect("请求应成功")
 }
 
+/// 发起一次 chat 请求，**附带额外字段**（T29：Kimi 的 `prompt_cache_options.ttl`）。
+///
+/// 入站 body 原样保留（R-8）→ 网关能从 raw body 里读到 ttl，**不需要**改写规则支持。
+async fn chat_with_extra(
+    f: &Fixture,
+    model: &str,
+    stream: bool,
+    extra: serde_json::Value,
+) -> Response {
+    let mut body = serde_json::json!({
+        "model": model,
+        "messages": [{"role": "user", "content": "hi"}],
+        "stream": stream
+    });
+    if let (Some(map), Some(extra_map)) = (body.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra_map {
+            map.insert(key.clone(), value.clone());
+        }
+    }
+    server::router(f.state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/chat/completions")
+                .header("host", "127.0.0.1:8787")
+                .header("authorization", format!("Bearer {}", f.key))
+                .body(Body::from(body.to_string()))
+                .expect("构造请求"),
+        )
+        .await
+        .expect("请求应成功")
+}
+
 async fn read_body_text(response: Response) -> String {
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
@@ -281,6 +341,9 @@ struct UsageRow {
     completion_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
+    cache_write_5m_tokens: i64,
+    cache_write_1h_tokens: i64,
+    cache_write_in_prompt: i64,
     reasoning_tokens: i64,
     estimated: i64,
     ttft_ms: Option<i64>,
@@ -297,7 +360,8 @@ fn query_usage_rows(store: &Store) -> Vec<UsageRow> {
             let mut stmt = conn.prepare(
                 "SELECT ts, client_key_id, channel_id, account_id, model_alias, upstream_model,
                         protocol, prompt_tokens, completion_tokens, cache_read_tokens,
-                        cache_write_tokens, reasoning_tokens, estimated, ttft_ms, duration_ms,
+                        cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens,
+                        cache_write_in_prompt, reasoning_tokens, estimated, ttft_ms, duration_ms,
                         status, error_kind, cost_micros
                  FROM usage_log ORDER BY id",
             )?;
@@ -314,13 +378,16 @@ fn query_usage_rows(store: &Store) -> Vec<UsageRow> {
                     completion_tokens: row.get(8)?,
                     cache_read_tokens: row.get(9)?,
                     cache_write_tokens: row.get(10)?,
-                    reasoning_tokens: row.get(11)?,
-                    estimated: row.get(12)?,
-                    ttft_ms: row.get(13)?,
-                    duration_ms: row.get(14)?,
-                    status: row.get(15)?,
-                    error_kind: row.get(16)?,
-                    cost_micros: row.get(17)?,
+                    cache_write_5m_tokens: row.get(11)?,
+                    cache_write_1h_tokens: row.get(12)?,
+                    cache_write_in_prompt: row.get(13)?,
+                    reasoning_tokens: row.get(14)?,
+                    estimated: row.get(15)?,
+                    ttft_ms: row.get(16)?,
+                    duration_ms: row.get(17)?,
+                    status: row.get(18)?,
+                    error_kind: row.get(19)?,
+                    cost_micros: row.get(20)?,
                 })
             })?;
             let mut out = Vec::new();
@@ -438,6 +505,8 @@ async fn acceptance_cost_micros_uses_three_prices() {
                     input_per_1m: 2_000_000,
                     output_per_1m: 8_000_000,
                     cache_read_per_1m: 40_000,
+                    cache_write_5m_per_1m: None,
+                    cache_write_1h_per_1m: None,
                 },
             )?;
             Ok(())
@@ -463,6 +532,182 @@ async fn acceptance_cost_micros_uses_three_prices() {
         Some(108),
         "成本应按输入/输出/缓存读三价换算"
     );
+}
+
+// ── 验收：缓存写入分档计价（T29；02 §8.3.2）────────────────────────────
+
+/// 给渠道的模型写一组带**两档写价**的价目（T29）。
+fn seed_two_tier_price(f: &Fixture, write_5m: Option<i64>, write_1h: Option<i64>) {
+    f.store
+        .with_conn(|conn| {
+            llm_router_lib::store::price::upsert(
+                conn,
+                &llm_router_lib::store::price::PriceEntry {
+                    provider: "deepseek".to_string(),
+                    model_pattern: "deepseek-chat".to_string(),
+                    input_per_1m: 10_000_000,
+                    output_per_1m: 20_000_000,
+                    cache_read_per_1m: 500_000,
+                    cache_write_5m_per_1m: write_5m,
+                    cache_write_1h_per_1m: write_1h,
+                },
+            )?;
+            Ok(())
+        })
+        .expect("写入价目");
+}
+
+/// T29 判据 ① + ② + ④：**落库两档写入 token 正确**、`cost_micros` 与**独立复算**逐笔一致、
+/// **不双计**（写入已含在 `prompt_tokens` 里 → 要从可计费输入扣掉）。
+///
+/// 走**真网关**：mock 上游回 Kimi 形态的 usage + `Msh-Usage-Cache-Write-Tokens-5m/1h` 响应头。
+#[tokio::test]
+async fn acceptance_cache_write_split_and_cost_match_independent_recompute() {
+    let base = start_mock().await;
+    let f = fixture();
+    seed_channel(&f, "c1", "Kimi 渠道", "kimiwrite", &base, "chat-a");
+    // 输入 10 元/1M、输出 20 元/1M、缓存命中 0.5 元/1M、写入 5m 3 元/1M、写入 1h 6 元/1M
+    seed_two_tier_price(&f, Some(3_000_000), Some(6_000_000));
+
+    let response = chat(&f, "chat-a", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_body_text(response).await;
+
+    let rows = wait_usage_rows(&f.store, 1).await;
+    let row = &rows[0];
+
+    // ── 采集：上游 usage 原样落库 ──
+    assert_eq!(row.prompt_tokens, 1_000_000);
+    assert_eq!(row.completion_tokens, 100_000);
+    assert_eq!(row.cache_read_tokens, 200_000);
+    assert_eq!(row.cache_write_tokens, 300_000, "缓存写入总数应落库");
+    assert_eq!(
+        row.cache_write_in_prompt, 1,
+        "OpenAI / Kimi 语义：写入已含在 prompt_tokens 里（标记要落库，v2 接 Anthropic 才靠它不双计）"
+    );
+    // ── 分档：响应头拆档（权威来源）──
+    assert_eq!(row.cache_write_5m_tokens, 100_000, "5m 档应取自响应头");
+    assert_eq!(row.cache_write_1h_tokens, 200_000, "1h 档应取自响应头");
+    assert_eq!(
+        row.cache_write_5m_tokens + row.cache_write_1h_tokens,
+        row.cache_write_tokens,
+        "两档之和恒等于写入总数"
+    );
+
+    // ── 独立复算（手算，**不调用**后端公式函数）──
+    // 可计费输入 = 1_000_000 - 缓存命中 200_000 - 已含在 prompt 里的写入 300_000 = 500_000
+    let billable_input = 1_000_000i64 - 200_000 - 300_000;
+    assert_eq!(billable_input, 500_000);
+    let expected = (billable_input * 10_000_000
+        + 100_000 * 20_000_000
+        + 200_000 * 500_000
+        + 100_000 * 3_000_000
+        + 200_000 * 6_000_000
+        + 500_000)
+        / 1_000_000;
+    assert_eq!(expected, 8_600_000, "独立复算：8.6 元 = 8_600_000 micros");
+    assert_eq!(
+        row.cost_micros,
+        Some(expected),
+        "落库成本应与独立复算逐笔一致"
+    );
+
+    // ── 判据 ②：不双计 ──
+    // 若漏了「写入扣减」，可计费输入会算成 1_000_000 → 成本 = 13.6 元
+    let doubled = (1_000_000i64 * 10_000_000
+        + 100_000 * 20_000_000
+        + 200_000 * 500_000
+        + 100_000 * 3_000_000
+        + 200_000 * 6_000_000
+        + 500_000)
+        / 1_000_000;
+    assert_eq!(doubled, 13_600_000);
+    assert_ne!(
+        row.cost_micros,
+        Some(doubled),
+        "写入已在 prompt_tokens 里 → 不能按输入价再计一次（不双计）"
+    );
+}
+
+/// T29 判据 ① 的回落：**响应头缺失** → 入站声明的 `prompt_cache_options.ttl` → 默认 `5m`。
+#[tokio::test]
+async fn acceptance_cache_write_falls_back_to_inbound_ttl_then_default_5m() {
+    let base = start_mock().await;
+    let f = fixture();
+    seed_channel(&f, "c1", "Kimi 渠道", "kimiwritenohdr", &base, "chat-a");
+    seed_two_tier_price(&f, Some(3_000_000), Some(6_000_000));
+
+    // ① 入站声明 `ttl = "1h"`、上游**没发**写价响应头 → 全归 `1h` 档
+    let response = chat_with_extra(
+        &f,
+        "chat-a",
+        false,
+        serde_json::json!({ "prompt_cache_options": { "ttl": "1h" } }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_body_text(response).await;
+
+    let rows = wait_usage_rows(&f.store, 1).await;
+    let row = &rows[0];
+    assert_eq!(row.cache_write_tokens, 300_000);
+    assert_eq!(row.cache_write_5m_tokens, 0, "入站声明 1h → 不该有 5m 档");
+    assert_eq!(row.cache_write_1h_tokens, 300_000, "入站 ttl=1h → 全归 1h 档");
+    // 独立复算：可计费输入 500_000 + 输出 100_000 + 缓存命中 200_000 + 写入 300_000 × 6 元/1M
+    //   500_000 × 10 元 + 100_000 × 20 元 + 200_000 × 0.5 元 + 300_000 × 6 元 = 8.9 元
+    let expected = (500_000i64 * 10_000_000
+        + 100_000 * 20_000_000
+        + 200_000 * 500_000
+        + 300_000 * 6_000_000
+        + 500_000)
+        / 1_000_000;
+    assert_eq!(expected, 8_900_000, "1h 档 6 元/1M → 8.9 元");
+    assert_eq!(row.cost_micros, Some(expected));
+
+    // ② 入站**没声明** ttl、上游也没发响应头 → 默认 `5m` 档（官方默认 TTL）
+    let response = chat(&f, "chat-a", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_body_text(response).await;
+
+    let rows = wait_usage_rows(&f.store, 2).await;
+    let row = &rows[1];
+    assert_eq!(row.cache_write_5m_tokens, 300_000, "默认归 5m 档");
+    assert_eq!(row.cache_write_1h_tokens, 0);
+    let expected = (500_000i64 * 10_000_000
+        + 100_000 * 20_000_000
+        + 200_000 * 500_000
+        + 300_000 * 3_000_000
+        + 500_000)
+        / 1_000_000;
+    assert_eq!(expected, 8_000_000, "5m 档 3 元/1M → 8 元");
+    assert_eq!(row.cost_micros, Some(expected));
+}
+
+/// T29：写档**未配置**（`NULL`）→ 该档按**输入价**计（与旧口径一致，迁移前后成本不变）。
+#[tokio::test]
+async fn acceptance_cache_write_without_configured_price_falls_back_to_input_price() {
+    let base = start_mock().await;
+    let f = fixture();
+    seed_channel(&f, "c1", "Kimi 渠道", "kimiwritenohdr", &base, "chat-a");
+    // 两档写价都**未配置**
+    seed_two_tier_price(&f, None, None);
+
+    let response = chat(&f, "chat-a", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let _ = read_body_text(response).await;
+
+    let rows = wait_usage_rows(&f.store, 1).await;
+    let row = &rows[0];
+    assert_eq!(row.cache_write_5m_tokens, 300_000);
+    // 未配置 → 按输入价 10 元/1M 计 → 与「1h 档也是 10 元」同额
+    let expected = (500_000i64 * 10_000_000
+        + 100_000 * 20_000_000
+        + 200_000 * 500_000
+        + 300_000 * 10_000_000
+        + 500_000)
+        / 1_000_000;
+    assert_eq!(expected, 10_100_000, "未配置写价 → 按输入价 10 元/1M");
+    assert_eq!(row.cost_micros, Some(expected));
 }
 
 // ── 验收：四维聚合 + 最近请求明细（T14；02 §8.4）────────────────────────

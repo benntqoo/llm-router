@@ -18,6 +18,17 @@ export type PriceEntry = {
   output_per_1m: number;
   /** 缓存命中单价（1e-6 元 / 1M tokens）。 */
   cache_read_per_1m: number;
+  /**
+   * 缓存写入单价（TTL = `5m` 档；1e-6 元 / 1M tokens）。
+   *
+   * **`null` = 未配置 → 该档写入按输入价计**（02 §8.3.2）；
+   * `0` = **显式免费**（该档不计费）。
+   */
+  cache_write_5m_per_1m: number | null;
+  /**
+   * 缓存写入单价（TTL = `1h` 档；1e-6 元 / 1M tokens）。空值语义同 5m 档。
+   */
+  cache_write_1h_per_1m: number | null;
 };
 
 /**

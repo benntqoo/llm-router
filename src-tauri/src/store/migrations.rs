@@ -130,6 +130,23 @@ pub const MIGRATIONS: &[Migration] = &[
         ],
         up_fn: Some(crate::store::price::reseed_default_prices_migration),
     },
+    Migration {
+        // 缓存写入**分档计价**（T29；02 §8.3.2）：
+        // - `price` 加两档写价列（`cache_write_5m_per_1m` / `cache_write_1h_per_1m`）
+        // - `usage_log` 加分档列（`cache_write_5m_tokens` / `cache_write_1h_tokens`
+        //   / `cache_write_in_prompt`）
+        // - 老行只有一个写入总数、没有 TTL 拆分 → **一律归 `5m` 档**（写入价 = 输入价
+        //   = 旧口径）→ **迁移前后历史成本逐行不变**，不需要重算
+        // - 补播 Kimi 三行的写价（只填仍为 NULL 的列 → **不覆盖用户改过的价**）
+        version: 10,
+        name: "cache_write_pricing",
+        up: &[],
+        down: &[
+            crate::store::schema::PRICE_DROP_CACHE_WRITE_COLUMNS,
+            crate::store::schema::USAGE_LOG_DROP_CACHE_WRITE_COLUMNS,
+        ],
+        up_fn: Some(crate::store::price::cache_write_pricing_migration),
+    },
 ];
 
 /// 确保版本表存在。

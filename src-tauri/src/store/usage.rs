@@ -32,8 +32,16 @@ pub struct UsageRecord {
     pub completion_tokens: i64,
     /// 缓存命中 token。
     pub cache_read_tokens: i64,
-    /// 缓存写入 token。
+    /// 缓存写入 token（总数）。
     pub cache_write_tokens: i64,
+    /// 缓存写入 token 中属 `5m` 档的部分（T29；02 §8.3.2）。
+    pub cache_write_5m_tokens: i64,
+    /// 缓存写入 token 中属 `1h` 档的部分（T29；02 §8.3.2）。
+    pub cache_write_1h_tokens: i64,
+    /// 缓存写入 token **是否已含在 `prompt_tokens` 里**（OpenAI / Kimi 语义 = 是）。
+    ///
+    /// 用来避免**双计**（02 §8.3.2）；**由来源字段判定，不做 provider 特判**。
+    pub cache_write_in_prompt: bool,
     /// 推理 token（MiniMax 特例，02 §4.2）。
     pub reasoning_tokens: i64,
     /// 是否为本地估算值（上游没回 usage）。
@@ -124,6 +132,9 @@ pub fn insert_usage(store: &Store, record: &UsageRecord) -> Result<()> {
                     completion_tokens: record.completion_tokens,
                     cache_read_tokens: record.cache_read_tokens,
                     cache_write_tokens: record.cache_write_tokens,
+                    cache_write_5m_tokens: record.cache_write_5m_tokens,
+                    cache_write_1h_tokens: record.cache_write_1h_tokens,
+                    cache_write_in_prompt: record.cache_write_in_prompt,
                 },
                 &price,
             )),
@@ -133,8 +144,9 @@ pub fn insert_usage(store: &Store, record: &UsageRecord) -> Result<()> {
             "INSERT INTO usage_log
                  (ts, client_key_id, channel_id, account_id, model_alias, upstream_model, protocol,
                   prompt_tokens, completion_tokens, cache_read_tokens, cache_write_tokens,
+                  cache_write_5m_tokens, cache_write_1h_tokens, cache_write_in_prompt,
                   reasoning_tokens, estimated, ttft_ms, duration_ms, status, error_kind, cost_micros)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             rusqlite::params![
                 record.ts,
                 record.client_key_id,
@@ -147,6 +159,9 @@ pub fn insert_usage(store: &Store, record: &UsageRecord) -> Result<()> {
                 record.completion_tokens,
                 record.cache_read_tokens,
                 record.cache_write_tokens,
+                record.cache_write_5m_tokens,
+                record.cache_write_1h_tokens,
+                if record.cache_write_in_prompt { 1 } else { 0 },
                 record.reasoning_tokens,
                 if record.estimated { 1 } else { 0 },
                 record.ttft_ms,
@@ -246,6 +261,9 @@ mod tests {
             completion_tokens: completion,
             cache_read_tokens: 0,
             cache_write_tokens: 0,
+            cache_write_5m_tokens: 0,
+            cache_write_1h_tokens: 0,
+            cache_write_in_prompt: false,
             reasoning_tokens: 0,
             estimated: false,
             ttft_ms: Some(120),

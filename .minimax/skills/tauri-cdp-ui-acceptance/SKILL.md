@@ -52,7 +52,7 @@ cd <repo>; npm run tauri dev
 
 ## 本项目已用过的例子
 
-`cdp_price_panel.js` = **T28 价目表面板**的页面脚本（新增 / 删除 / 试算 / 过滤 / 滚回执五个 phase），
+`cdp_price_panel.js` = **价目表面板**（T28 / T29）的页面脚本，整个文件是 `async (phase) => {...}` 箭头函数**表达式**，
 可直接当模板复制改写。调用示例：
 
 ```powershell
@@ -60,7 +60,32 @@ node .minimax/skills/tauri-cdp-ui-acceptance/cdp_ui.mjs `
      .minimax/skills/tauri-cdp-ui-acceptance/cdp_price_panel.js open
 ```
 
-留档见 `docs/reviews/T28-price-table-ui.md` §1 / §4。
+**phase 清单**：
+
+| phase | 作用 |
+|---|---|
+| `open` | 切到「运维」组 → 读表格行数 / 计数器 / 分组 |
+| `create` | 新增一行（一次性探针行）→ 保存 → 读回执 |
+| `delete` | 删探针行（模态确认）→ 读回执 |
+| `preview` | 试算（命中哪条 pattern + 成本） |
+| `filter` | provider 下拉 + 模型名搜索 → 读筛后行 |
+| `show` | 滚到回执处（截图用） |
+| `write-columns` | **T29**：读表头两列 + 行内两列输入框 + placeholder 空值语义 |
+| `write-create` / `write-edit` / `write-preview` / `write-delete` | **T29**：缓存写入分档价的新增 / 改价 / TTL 档试算 / 删除 |
+| `shot` / `shot:kimi` / `shot:deepseek` / `shot:preview` | **T29**：截图用（可带 provider 过滤；`:preview` 会跑一次试算并滚到试算区） |
+
+**坑（补充）**：
+
+- **表格列数变了 → `td` 索引跟着变** —— T29 把价目表从 5 列加到 7 列（多了「缓存写入 5m / 1h」两列，
+  插在「缓存命中」之后、「操作」之前）→ 脚本里按 `tr.querySelectorAll("td")` 取值时**索引要跟着挪**，
+  否则会把写价打进缓存命中列。
+- **表单里的输入框是 `querySelectorAll` 的全局顺序** —— T29 的「新增一行」表单拆成了**三个** `row-inline`
+  （provider+pattern / 三档价 / 两个写价），输入框索引 0-4 不变、**5 和 6 是新增的两个写价框**。
+- **验收后必须把 provider 过滤器复位** —— `shot:deepseek` 之后表格只显示 deepseek 行 →
+  找不到别家行（`write-delete` 会报 `rowFound: false`）。先跑一次 `shot`（不带后缀）复位。
+- **改了 CSS 后要等 HMR**（`Start-Sleep 3~4` 秒）再截图，否则截到的是旧样式。
+
+留档见 `docs/reviews/T28-price-table-ui.md` §1 / §4 与 `docs/reviews/T29-cache-write-tiered-pricing.md` §1 / §5。
 
 ## 与其它事实的关系
 

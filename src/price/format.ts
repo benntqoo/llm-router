@@ -67,6 +67,49 @@ export function formatPrice(micros: number): string {
   return `¥${microsToYuan(micros)} / 1M`;
 }
 
+/**
+ * 写档价输入的解析结果（T29；02 §8.3.2）。
+ *
+ * - `unset` = **未配置**（空输入）→ 后端按**输入价**计（写价列的 `NULL` 语义）
+ * - `value` = 填了具体单价
+ * - `invalid` = 非法输入（空 / 非数字 / 负数 / 超 6 位小数）
+ */
+export type WritePriceInput =
+  | { kind: "unset" }
+  | { kind: "value"; micros: number }
+  | { kind: "invalid" };
+
+/**
+ * 写档价输入 → micros。
+ *
+ * **空串 = 未配置**（不是非法）→ 对应后端的 `NULL` → 该档按输入价计。
+ */
+export function parseWritePrice(input: string): WritePriceInput {
+  if (input.trim() === "") {
+    return { kind: "unset" };
+  }
+  const micros = yuanToMicros(input);
+  if (micros === null) {
+    return { kind: "invalid" };
+  }
+  return { kind: "value", micros };
+}
+
+/**
+ * 写档价的显示文案（用作输入框的 placeholder 提示）。
+ *
+ * `null`（未配置）→ 「按输入价（¥x）」；已配置 → 「¥x」。
+ */
+export function formatWritePrice(
+  micros: number | null,
+  inputMicros: number,
+): string {
+  if (micros === null) {
+    return `按输入价（¥${microsToYuan(inputMicros)}）`;
+  }
+  return `¥${microsToYuan(micros)}`;
+}
+
 /** 成本显示（1e-6 元 → 元，最多 6 位小数）。 */
 export function formatYuan(micros: number): string {
   return `¥${microsToYuan(micros)}`;
