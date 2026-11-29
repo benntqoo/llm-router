@@ -70,6 +70,7 @@
 | `docs/adr/` | 架构决策记录（换型 / 重大取舍） | 改技术栈时 |
 | `scripts/` | 实测执行器：`security_check.py`（安全验收四条）、`channel_matrix.py`（矩阵）、`pi_models.py`（pi 片段）、`take_screenshot.ps1` / `take_screenshot_screen.ps1`（截图） | 跑实测 / 取截图时 |
 | `.workbuddy/memory/YYYY-MM-DD.md` | **agent 工作日志**（append-only）——**本地留存、不入库**（`.gitignore`）→ **从 git 克隆拿不到** | 仅本机追溯；**交接信息一律看本文件** |
+| `.minimax/skills/vendor-official-model-catalog/SKILL.md` | **厂商官方模型目录取证**（项目专属技能）：各厂商能直接抓的官方入口 / 抓不到时改抓英文静态表 / 判据口径（官方在售 · 官方主推 · 同档替换 · 牌价必须命中） | 要确认某厂商当前模型名或官方牌价时 |
 
 ## 4. 当前状态与执行入口
 
