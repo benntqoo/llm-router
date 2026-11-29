@@ -1,0 +1,149 @@
+// 页面脚本示例：驱动「价目表」面板（T28）。
+//
+// 约定：整个文件是一个 `async (phase) => {...}` 箭头函数表达式；
+// 驱动脚本会把它求值成 `(${src})("<phase>")` 并等待其 Promise 完成。
+//
+// 要点（踩过的坑）：
+// 1. React 受控输入框必须走「原生 value setter + input 事件」，直接赋 el.value 不触发 onChange；
+// 2. select 走「原生 value setter + change 事件」；
+// 3. 定位元素用文本内容匹配（本项目的按钮/标题都是中文，placeholder 也是中文）；
+// 4. 每个 phase 做完必须把副作用清干净（验收不许留残留）。
+
+async (phase) => {
+  const T = window.__TAURI_INTERNALS__;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const out = { phase };
+
+  const findSection = (title) =>
+    Array.from(document.querySelectorAll("section.card")).find(
+      (s) => s.querySelector("h2") && s.querySelector("h2").textContent.trim() === title,
+    );
+  const findBlock = (root, h3) =>
+    Array.from(root.querySelectorAll(".field.block")).find(
+      (b) => b.querySelector("h3") && b.querySelector("h3").textContent.trim() === h3,
+    );
+  const buttonByText = (root, text) =>
+    Array.from(root.querySelectorAll("button")).find((b) => b.textContent.trim() === text);
+  const setValue = (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const setSelect = (el, v) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value").set;
+    setter.call(el, v);
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const messages = (root) => ({
+    ok: Array.from(root.querySelectorAll("p.ok")).map((e) => e.textContent.trim()),
+    error: Array.from(root.querySelectorAll("p.error")).map((e) => e.textContent.trim()),
+  });
+
+  const priceSection = () => findSection("价目表");
+
+  if (phase === "open") {
+    const ops = Array.from(document.querySelectorAll("nav.tabs button")).find(
+      (b) => b.textContent.trim() === "运维",
+    );
+    ops.click();
+    for (let i = 0; i < 80; i++) {
+      const sec = priceSection();
+      if (sec && sec.querySelectorAll("table.price-table tbody tr").length > 0) break;
+      await sleep(200);
+    }
+    const sec = priceSection();
+    out.rowCount = sec.querySelectorAll("table.price-table tbody tr").length;
+    out.counter = sec.querySelector(".row-inline .muted").textContent.trim();
+    out.groups = Array.from(sec.querySelectorAll("table.price-table")).map(
+      (t) => t.previousElementSibling?.textContent.trim(),
+    );
+    return out;
+  }
+
+  // 新增一行（一次性探针行）→ 保存 → 回执
+  if (phase === "create") {
+    const sec = priceSection();
+    buttonByText(sec, "新增一行").click();
+    await sleep(300);
+    const block = findBlock(sec, "新增一行");
+    const inputs = block.querySelectorAll("input");
+    setValue(inputs[0], "zz-t28-probe");
+    setValue(inputs[1], "zz-t28-probe-model");
+    setValue(inputs[2], "1");
+    setValue(inputs[3], "2");
+    setValue(inputs[4], "0");
+    await sleep(300);
+    buttonByText(block, "保存").click();
+    await sleep(1800);
+    const sec2 = priceSection();
+    out.messages = messages(sec2);
+    out.rowCount = sec2.querySelectorAll("table.price-table tbody tr").length;
+    return out;
+  }
+
+  // 删除探针行（模态确认）
+  if (phase === "delete") {
+    const sec = priceSection();
+    const row = Array.from(sec.querySelectorAll("table.price-table tbody tr")).find(
+      (tr) => tr.querySelector("code")?.textContent.trim() === "zz-t28-probe-model",
+    );
+    out.rowFound = !!row;
+    buttonByText(row, "删除").click();
+    await sleep(500);
+    const modal = document.querySelector(".modal");
+    out.modalTitle = modal ? modal.querySelector(".modal-title")?.textContent.trim() : null;
+    buttonByText(modal ?? document, "确认删除").click();
+    await sleep(1800);
+    const sec2 = priceSection();
+    out.messages = messages(sec2);
+    out.rowCount = sec2.querySelectorAll("table.price-table tbody tr").length;
+    return out;
+  }
+
+  // 试算
+  if (phase === "preview") {
+    const sec = priceSection();
+    const block = findBlock(sec, "试算");
+    const inputs = block.querySelectorAll("input");
+    setValue(inputs[0], "zz-t28-probe");
+    setValue(inputs[1], "zz-t28-probe-model");
+    setValue(inputs[2], "1000");
+    setValue(inputs[3], "2000");
+    setValue(inputs[4], "0");
+    await sleep(300);
+    buttonByText(block, "试算").click();
+    await sleep(1500);
+    out.messages = messages(priceSection());
+    return out;
+  }
+
+  // 过滤：provider 下拉 + 模型名搜索
+  if (phase === "filter") {
+    const sec = priceSection();
+    setSelect(sec.querySelector("select"), "kimi");
+    await sleep(300);
+    setValue(sec.querySelector('input[placeholder="按模型名筛选"]'), "k3");
+    await sleep(500);
+    out.counter = sec.querySelector(".row-inline .muted").textContent.trim();
+    out.rows = Array.from(sec.querySelectorAll("table.price-table tbody tr")).map((tr) =>
+      tr.querySelector("code")?.textContent.trim(),
+    );
+    sec.scrollIntoView({ block: "start" });
+    await sleep(400);
+    return out;
+  }
+
+  // 滚到回执处（截图用）
+  if (phase === "show") {
+    const sec = priceSection();
+    const ok = sec.querySelectorAll("p.ok");
+    if (ok.length) {
+      ok[ok.length - 1].scrollIntoView({ block: "center" });
+      await sleep(400);
+    }
+    out.messages = messages(sec);
+    return out;
+  }
+
+  return { error: "unknown phase: " + phase };
+}

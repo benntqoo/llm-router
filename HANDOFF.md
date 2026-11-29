@@ -72,6 +72,7 @@
 | `scripts/` | 实测执行器：`security_check.py`（安全验收四条）、`channel_matrix.py`（矩阵）、`pi_models.py`（pi 片段）、`take_screenshot.ps1` / `take_screenshot_screen.ps1`（截图） | 跑实测 / 取截图时 |
 | `.workbuddy/memory/YYYY-MM-DD.md` | **agent 工作日志**（append-only）——**本地留存、不入库**（`.gitignore`）→ **从 git 克隆拿不到** | 仅本机追溯；**交接信息一律看本文件** |
 | `.minimax/skills/vendor-official-model-catalog/SKILL.md` | **厂商官方模型目录取证**（项目专属技能）：各厂商能直接抓的官方入口 / 抓不到时改抓英文静态表 / 判据口径（官方在售 · 官方主推 · 同档替换 · 牌价必须命中） | 要确认某厂商当前模型名或官方牌价时 |
+| `.minimax/skills/tauri-cdp-ui-acceptance/SKILL.md` | **真机 UI 验收走 WebView2 CDP**（项目专属技能，含可跑的驱动脚本）：本机鼠标被屏蔽 / Tab 计数会错位时，用 CDP 精确驱动真实 UI（点真按钮、走真 invoke、读真回执、截真图） | 任何任务卡要求「真机」点按钮 / 填表单 / 验端到端链路时 |
 
 ## 4. 当前状态与执行入口
 
@@ -155,7 +156,7 @@
 11. **debug 构建走 devUrl（`http://localhost:1420`）不是 `dist/`** → 要看最新前端必须先起 vite，否则截到的是旧 bundle。
 12. **厂商定价页的价格表抓不到 → 改抓英文站静态表**：`platform.kimi.com/docs/pricing/chat.md`、`api-docs.deepseek.com/.../pricing` 的**价格表格在网页读取时渲染为空**（说明段落能取到、表格取不到）。**能直接抓到静态价格表的形式** = `www.alibabacloud.com/help/en/model-studio/<model>`（百炼国际文档，China (Beijing) 区域的**分档价**也在里面，**单位是 USD**，需按汇率换算再与我们的「元」比）。2026-11-29 用这招**排除**了「`qwen-plus` 牌价取错行」的疑点（留档 `docs/reviews/2026-11-29-preset-default-models.md` §4.3）。
 13. **价目表改常量 ≠ 已有库生效**：预填牌价走迁移 v8（只在**首次建库**时跑一次）→ 之后改 `DEFAULT_PRICES` 对**已有安装不生效**。新增 / 修正牌价行**必须配一个新迁移**做补播（`INSERT OR IGNORE` 重播 + 清掉失效 pattern 行，**不覆盖用户改过的价**）。
-14. **本机鼠标被屏蔽**（`SetCursorPos` 无效）→ 只能键盘操作 UI，而**盲数 `Tab` 次数会错位**（T28 那轮曾把 `kimi-k3.1-pro` 的价打进 `dashscope/qwen3.7-plus` 行）。**正解 = WebView2 远程调试（CDP）**：启动前设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`，再用 **Node 22 自带全局 `WebSocket`**（无需 npm 依赖）连 `http://127.0.0.1:9222/json` → `Runtime.evaluate` **按元素精确定位**并触发真实 React 事件（点的是真按钮、走真 `invoke` → 真 IPC → 真 Rust）。**UIA 走不通**：WebView2 默认不开无障碍，窗口的 UIA 子树**为空**（`FindAll` 返回 0 个元素）。**React 受控输入**必须走「原生 `value` setter + `dispatchEvent(new Event('input', {bubbles:true}))」——直接赋 `el.value` **不触发** `onChange`。
+14. **本机鼠标被屏蔽**（`SetCursorPos` 无效）→ 只能键盘操作 UI，而**盲数 `Tab` 次数会错位**（T28 那轮曾把 `kimi-k3.1-pro` 的价打进 `dashscope/qwen3.7-plus` 行）。**正解 = WebView2 远程调试（CDP）** → **完整步骤 + 可跑的驱动脚本见项目技能 `.minimax/skills/tauri-cdp-ui-acceptance/SKILL.md`**（要点：启动前设 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`；用 Node 22 自带全局 `WebSocket` 连 `http://127.0.0.1:9222/json`；**UIA 走不通**（WebView2 默认不开无障碍，UIA 子树为空）；**React 受控输入必须派发 `input` 事件**，直接赋 `el.value` 不触发 `onChange`）。
 15. **Tauri IPC 的入参与返回体是两套命名规则**：**入参 camelCase**（宏的 `argument_case: Camel` + `heck` 的 `to_lower_camel_case`；`input_per_1m` → **`inputPer1m`**，不是 `inputPer1M`）｜**返回体 snake_case**（serde 默认）→ **别拿返回体的写法去写入参**。口径与实证见 **02 §8.3.1「IPC 调用约定」**。
 
 ## 7. 上报规则（何时必须停下问头头）
