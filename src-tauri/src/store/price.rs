@@ -48,7 +48,10 @@ pub struct BillableTokens {
 ///
 /// 来源（均为厂商官方页面，核验于 2026-11-26）：
 /// - `deepseek`：`api-docs.deepseek.com/zh-cn/quick_start/pricing`（**高峰价**；空闲时段为高峰的一半）
-/// - `kimi`：`platform.kimi.com/docs/pricing/chat`
+/// - `kimi`：`www.kimi.com/resources/kimi-k3-1-pro-pricing`（官网定价说明页，内嵌静态价表；
+///   交叉验证 `help.aliyun.com/zh/model-studio/kimi-k3-1-pro`）。
+///   ⚠ `platform.kimi.com/docs/pricing/chat` 的**价格表是客户端渲染、抓不到** → 不要当取证入口。
+///   `kimi-k3.1-pro` 于 2026-11-29 按上列来源复核（13 / 68 / 1.3），与预填行一致。
 /// - `glm`：`docs.bigmodel.cn/cn/guide/start/pricing`（分段计价取第一档）
 /// - `dashscope`：`bailian.console.aliyun.com` 模型价格页（qwen-plus「输入 ≤128k」档）
 /// - `minimax_cn`：`platform.minimax.cn/docs/guides/pricing-paygo`（MiniMax-M3「≤512K 输入」档，永久五折后现价）
