@@ -64,6 +64,7 @@
 | `docs/reviews/M*-milestone-report.md` | 里程碑判据逐条实测结论（**M1 / M2 / M3 的结论权威载体**） | 判断某里程碑到底算不算完成 |
 | `docs/reviews/workbuddy-protocol.md` | WorkBuddy 协议记录（只记字段名 / 结构 / 端点 / 状态码，**不记密文值**） | 做 T23 前必读 |
 | `docs/reviews/proposal-*.md` | 变更提案（范围变更 / 新卡 / 口径修订）；头头批准后才动 02 / 03 | 提新需求前先看有没有同题提案 |
+| `docs/reviews/2026-11-29-reality-check.md` | **实况核对留档**（2026-11-29）：§8 账本对账 + ⏳ 验证点实测（#4 base_url 逐家复核 / #8 Copilot 真机 / #6 #12 现状） | 想知道「账本写的和机器上真的一样吗」时 |
 | `docs/adr/` | 架构决策记录（换型 / 重大取舍） | 改技术栈时 |
 | `scripts/` | 实测执行器：`security_check.py`（安全验收四条）、`channel_matrix.py`（矩阵）、`pi_models.py`（pi 片段）、`take_screenshot.ps1` / `take_screenshot_screen.ps1`（截图） | 跑实测 / 取截图时 |
 | `.workbuddy/memory/YYYY-MM-DD.md` | **agent 工作日志**（append-only）——**本地留存、不入库**（`.gitignore`）→ **从 git 克隆拿不到** | 仅本机追溯；**交接信息一律看本文件** |
@@ -120,8 +121,9 @@
 ### 4.3 下一张卡怎么选
 
 - **设计上的最后一张卡是 T23（WorkBuddy adapter）**，但它**被付费前提卡住**（账本 #10）→ 付费前开不了。
-- **付费前仍可开的**：账本 #17 / #18（**需要先补任务卡 + 头头批准**，AGENT.md §6-1）、#19 / #20（验证类，代价小）。
-- **付费前可推进但需外部输入**：#7（头头给群机器人地址）、#11 / #12（用户自用时实测）、#13 / #14（拿到任一 A 类渠道真实 key 后）、#2 / #4 / #5（同一前提）。
+- **付费前仍可开的**：账本 #17 / #18（**需要先补任务卡 + 头头批准**，AGENT.md §6-1）、#19 / #20（验证类，代价小）、**#21 / #22（本轮新发现，同样需先补卡 + 批准）**。
+- **付费前可推进但需外部输入**：#7（头头给群机器人地址）、#11 / #12（用户自用时实测）、#13 / #14（拿到任一 A 类渠道真实 key 后）、#2 / #5（同一前提）。
+- **付费前**立刻可动手**的（2026-11-29 实测确认外部前提已全部打通）**：**账本 #8** —— 改 `examples/copilot_outbound.rs`（加 `tools` 分支 + 多轮 messages 用例）→ 跑真机 → 回填 02 §10.1 第 8 列 + 留档。**无需任何外部条件，是当前唯一「开卡即做」的活**。
 - **范围变更 / 新功能 → 走提案流程**（`docs/reviews/proposal-*.md` → 头头批准 → 更新 02 / 03 → 才动代码），不要直接开卡。
 
 ## 5. 未验证项
@@ -166,15 +168,15 @@
 | # | 状态 | 事项（含现状与出处） | 解除条件 / 验证方法 |
 |---|---|---|---|
 | 2 | 🟡 | **MiniMax 国内站 GroupId**：三种口径未定（第三方口径分裂：有带 / 不带；官方国际站确认不带）。影响 T8/T10 预设口径（02 §4.2） | 三种口径逐一实测（不带 / 带 GroupId query / 旧版路径）→ 结论回填 02 §4.2 |
-| 4 | ⏳ | **国产渠道 base_url 未复核**（DeepSeek / Kimi / GLM / 百炼 / 硅基流动）——当前是常识级取值，未逐一到控制台核对 | 各渠道控制台文档核对一遍 → 回填 02 §6.1 |
+| 4 | ✅ | ~~**国产渠道 base_url 未复核**（DeepSeek / Kimi / GLM / 百炼 / 硅基流动）~~ → **2026-11-29 已逐家按官方文档复核**：7 个预设的 base_url 与出站路径**全部对得上，无一需要改**（Kimi 文档站已迁 `platform.kimi.com` 但 API 域名不变；百炼官方**建议**迁业务空间专属域名、旧域名仍可用；硅基流动官方把 `/v1` 放 base_url、本项目放路径模板 → 最终 URL 等价）。结论回填 02 §6.1（v0.36），留档 `docs/reviews/2026-11-29-reality-check.md` §3.1。**附带发现**：§6.1.1 默认模型建议值已滞后官方 → 转 #22 | —（已闭环） |
 | 5 | 🟡 | **国产渠道 `tools`（tool_calls）兼容性参差** —— 未测（需真实上游才能测） | 实测矩阵 02 §10.1；结果决定预设标 `stable` / `partial` |
-| 6 | 🟡 | **T18 成功路径剩余 3 项**：① ModelScope「**本次到账 > 0**」分支（要等**次日首次运行**；当天跑的是差值 = 0 → 判「今天已领过」）② MiniMax Code `/signin/claim` 真正领取响应体与领取按钮文案（当天已领，只验到幂等路径）③ 积分回写对真实站点（两站真机那次都是「已领过」→ 无新增积分，`quota_json` 保持 `{}`） | ① 次日站点首次运行后核对 `checkin_result.reward_json` 与 `account.quota_json`；② 需要一个**还没领过**的当天；③ 口径收敛成一条回填 02 §7.4，并补 `docs/reviews/T18-site-plugins.md` §5 |
+| 6 | 🟡 | **T18 成功路径只剩 ②**：① ModelScope「**本次到账 > 0**」与 ③ 积分回写**已由真机自动达成**（2026-11-29 实查：11-28 与 11-29 的次日首次运行**各 +200 魔粒**，`checkin_result` id=22/23 `ok=1` + `reward_json.amount=200`；`account.quota_json` 已回写 `{"points":200,"source":"checkin"}` → 不再是 `{}`）。**② MiniMax Code `/signin/claim` 真正领取响应体与领取按钮文案仍未验**（只验到幂等路径：手动跑 = 「今天已经领过了（连签第 2 天）」；另 11-28 08:20 自动跑落库 `ok=0`「签到面板里没找到可点的『签到 / 领取』按钮」→ 同一个待验点） | ② 需要一个**当天还没领过**的窗口（幂等路径拿不到 claim 响应体）；验到后口径回填 02 §7.4 + 补 `docs/reviews/T18-site-plugins.md` §5 |
 | 7 | 🟡 | **真实群机器人没打过真群** —— 只验过本地接收器 + 真实 HTTP 路径 + 企微形状请求体（`{"msgtype":"text","text":{"content":…}}`）。**系统通知横幅已于 2026-11-27 目视确认**（真根因：Windows 全局通知总开关关着 → `HKCU\…\PushNotifications\ToastEnabled = 0`，事件日志 `Id=3150 PolicyReason [GlobalSettingDisabled]`；**改完必须重启 `WpnUserService_<sid>`**；代码侧已如实报失败，不再谎报「已发送」） | 头头给一个群机器人地址（**当密文进保险库**，不经聊天记录留存）→ 贴到「签到 → 结果通知」→ 触发一次签到 → 回填 `docs/reviews/T19-notification.md` §5 + 02 §7.5 §6 |
-| 8 | ⏳ | **Copilot 实测矩阵剩 3 格**：`tool_calls` / `多轮上下文` / `reasoning`。T21 真机已回填非流式 chat ✔ / 流式 chat ✔ / usage 返回 ✔（`estimated=0`），其余**未测**（**不猜**） | 跑 `cargo run --example copilot_outbound`（**临时开渠道 → 测完自动还原**）；`tool_calls` 要在 body 带 `tools`、`多轮上下文` 要带历史 messages —— 两条都要**改真机工具**（当前工具只发单轮问答） |
+| 8 | ⏳ | **Copilot 实测矩阵剩 3 格**：`tool_calls` / `多轮上下文` / `reasoning`。**2026-11-29 外部前提已全部打通**（实跑 `cargo run --example copilot_outbound` 全程真实上游）：`ensure_token` **自动刷新成功**（库里那份已过期 2026-11-28 22:55 仍换出新 token → **T20 自动续期机制真机成立**）｜模型目录收录 **19 个**｜出站 URL `https://api.individual.githubcopilot.com/chat/completions`｜**R-6 四头逐条一致**｜`x-request-id` 每次不同｜**经真网关流式 + 非流式均成功**（`usage_log` → `status=success estimated=0`）｜**Drop 守卫复查：渠道已还原 `enabled=0`**（守住 AGENT.md §5.5）。**现只剩「改真机工具」一步** | 改 `examples/copilot_outbound.rs`：`run_chat` 加 `tools` 参数分支 + 加一组带历史 messages 的多轮用例 → 跑一次真机回填 02 §10.1 第 8 列 + 留档。**不猜渠道能力**，未测格一律标「· 未测」 |
 | 9 | 🟡 | **T22 WorkBuddy 4 项未验 + 1 项待头头拍板**：① 请求体 / 响应体 JSON schema（daemon **字节级透传** body → 与「v1 入站仅 OpenAI chat」的兼容性未实测）② 真实 chat 端到端（WorkBuddy **未运行** → 本轮无活体抓包）③ `/v2/user/cloudagent/quota` 响应形状（额度查看降级档要用）④ `X-Device-Token` 在**非签到**场景是否也附带 ⑤ **T23 凭证策略 P4 待头头拍板**（a 用户显式提供 token / b 逆向定制 Electron 取构建期密钥 / c 降级档「保活 + 额度 + 模型目录」） | ①② 要等 **P4 定 + WorkBuddy 起来** → 跑一次真机（临时开渠道 → 测完还原，同 T21 的 Drop 守卫口径）；③ 走 a / b 任一凭证路后可测；④ 抓一次活体请求行（CDP 9222）；⑤ **头头一句话即可**，本卡**不自行决定** |
 | 10 | 🟡 | **WorkBuddy 线付费前不可交付**（头头 2026-11-28 口述 + 本机补证）：**没有付费之前无法在 WorkBuddy 建立 token** → **M4 判据②付费前不可达**。本机事实：账号 `personal` / `openplatform` 登录、**会话是活的**、`session_usage` 46 行显示 credits 在消耗 —— 但那是**自己账号的额度**，**不是可对外反代的凭证**；发行版硬事实：**没有面向第三方的官方 API Key**（`/v2/api-keys` 只签 15 分钟临时 key）→ 唯一长期凭证是会话 `accessToken`（at-rest 加密） | **T23 延后到付费后**；付费后**第一件事查官方 API Key / 开发者通道**（发行版另有 `open.workbuddy.cn` / `api.skillhub.cn` / `open-test.workbuddy.cn` 等域**待查**），**不默认走逆向**；付费前可做的只有**免鉴权两件**（`GET /v3/config` 保活 + `product.cloudhosted.json` 模型目录）→「额度查看」需鉴权，付费前也不可达 |
 | 11 | 🟡 | **T25 声明式站点没在真实第三方平台跑通** —— e2e 上游是 `127.0.0.1` mock（`checkin_spec_e2e.rs`），「**真实平台 + 真实登录态 + 真实积分字段**」这条链没验过；「查余额」同理（只在 mock 上验过 1200 与「本次拿到」400 分开）。内置目录只收了 2 个已实测条目（ModelScope / MiniMax Code）+ 空白模板 | ① 用户接一家真实平台后跑一次签到 → 看 `checkin_result.reward_json` 的 `amount` 是否与平台页面到账一致；② 余额查询看 UI「当前余额」与平台控制台是否一致；③ 验完把该平台 spec **回填进内置目录**（`checkin::catalog::builtin_catalog`），目录就是这样「实测后回填、慢慢长」；④ **不做**：验证码 / 指纹 / 签名类平台一律不接（AGENT.md §5.7） |
-| 12 | 🟡 | **T24「启用后真实 Copilot 对外可用」没在真实上游跑过** —— e2e 上游是 mock；真机上验的是 **UI 渲染**（启用区块 + ToS 弹窗）与**真实数据下启用前后的对外别名对比**（复制真库副本 → 0 条 → 19 条），**没有真的拿真实 Copilot 账号发起一次对话**（本机鼠标被屏蔽 → 点不了那个开关；也没去改用户的真库） | 用户自己在 Copilot 面板点一次「启用 Copilot 渠道」→ 勾选确认 → 看「模型预览」别名数从 0 变 19 → 拿一个别名走一次对话；或用 T21 真机工具（`cargo run --example copilot_outbound`，**临时开渠道 → 测完自动还原**）。**注意**：确认记录会**留在渠道上**（删渠道才清） |
+| 12 | 🟡 | **T24「启用后真实 Copilot 对外可用」——真实上游对话已于 2026-11-29 跑通**（`copilot_outbound` 实测：渠道临时打开 → 真网关 → 真实 Copilot 上游 → 流式 + 非流式均成功、`usage_log` `estimated=0`、测完渠道已还原 `enabled=0`）。**剩的只是 T24 产品路径**：本机鼠标被屏蔽 → 点不了「启用 Copilot 渠道」那个开关 → 「面板点选 → 勾选确认 → 别名数 0→19 → 拿别名走一次对话」这条**完整链**还没走通 | 用户自己在 Copilot 面板点一次「启用 Copilot 渠道」→ 勾选确认 → 看「模型预览」别名数从 0 变 19 → 拿一个别名走一次对话。**注意**：确认记录会**留在渠道上**（删渠道才清） |
 | 13 | 🟡 | **T10 剩余：A 类 7 列真实矩阵 + 预设 `stable` / `partial` 标注** —— 头头 2026-11-26 决定「先不测真实上游」，本项按**挂起**收口（**非阻塞**）；未测单元格一律标「· 未测」，**不猜渠道能力** | 拿到任一 A 类渠道真实 API Key → `python scripts/channel_matrix.py --store "$env:APPDATA/llm-router/store.db"` 覆盖 `docs/reviews/channel-matrix-<日期>.md` → 按全绿 / 部分绿回填预设标注 |
 | 14 | 🟡 | **M1 判据① 真实 DeepSeek 版**（「与 DeepSeek 完成一轮带工具调用的多轮对话」目前只有 **mock 上游**版本）—— 与 #13 **同一前提**（同一把 key 同时解锁两者） | 同 #13 |
 | 15 | 🔴 | **T23 WorkBuddy adapter** —— 卡已存在（03 T23），**付费前不开** | 依赖 #10（付费）+ #9 ⑤（P4 拍板）；两者到位后按 03 T23 卡片执行 |
@@ -182,6 +184,8 @@
 | 17 | 🔴 | **价目表编辑 UI** —— M2 明确「另排一张卡」，**至今未开卡**；当前价目表只能靠 `price_*` IPC / v8 迁移播种，用户改不了价 | 先补任务卡 + 头头批准（AGENT.md §6-1） |
 | 18 | 🔴 | **HAR 导入模板的人工维护面**：① **无断言编辑 UI** —— 导入的模板带**录制时的状态码**（ModelScope 匿名态 401 / 真实成功 200）→ **用户必须自己改**；② **csrf 不自刷新** —— 模板只固化录制那一刻的 Cookie，**重录 HAR** 才更新 | 已记 backlog，待开卡；开卡前先确认是否用声明式站点（T25）覆盖同类场景 → 避免做两套 |
 | 19 | 🟡 | **macOS launchd 分支未在真机验证**（本机是 Windows）—— 代码有 plist 生成分支，但真机只验过 Windows 计划任务路径 | 在 mac 上跑一次「注册 → 应用关闭后仍触发 → 注销」三证（口径同 T17） |
-| 20 | 🟡 | **Windows 计划任务默认「仅当用户登录时运行」** —— 用户**注销**后计划任务不触发 → 签到在注销态不跑（注意：与「**应用关闭**时仍触发」是两件事，后者已验 ✅） | 确认是否显式配置触发器 / 改用不依赖登录态的注册方式；属 T17 收尾，**需头头拍板是否要** |
+| 20 | 🟡 | **Windows 计划任务默认「仅当用户登录时运行」** —— 用户**注销**后计划任务不触发 → 签到在注销态不跑（注意：与「**应用关闭**时仍触发」是两件事，后者已验 ✅）。**2026-11-29 实查补充**：两个任务都是 `Logon Mode: Interactive only` + `Power Management: Stop On Battery Mode, No Start On Batteries`；本机无电池，故电池条件本轮不构成因素 | 确认是否显式配置触发器 / 改用不依赖登录态的注册方式；属 T17 收尾，**需头头拍板是否要**（与 #21 同一决策） |
+| 21 | 🔴 | **【新发现 2026-11-29】计划任务在「用户会话未就绪」时被系统拒绝**：机器开机晚于任务触发时刻时（如本轮 `LastBootUpTime` = 08:49:25 vs MiniMax Code 任务 `Start Time` = 08:20:00），`Interactive only` 的任务被唤起时无交互桌面 → **`Last Result = 0x800710E0`（`ERROR_REQUEST_REFUSED`）** → **该站签到当日不跑**（应用关闭 → 无应用内补签兜底）。**已排除**：应用逻辑（手动 `schtasks /run` 立刻 `Last Result: 0` 且真跑成功、落库 `ok=1`）、「昨天忘了领」（同日 09:00 的 ModelScope 任务成功） | 修法涉及「是否放弃『仅当用户登录时运行』」→ **属产品口径变更，不自行裁决**（AGENT.md §6-3）：候选 = 注册时显式指定不依赖登录态的运行方式 / 补一个开机自检补签路径。**需头头拍板**后按 03 卡片执行；证据见 `docs/reviews/2026-11-29-reality-check.md` §4.1 |
+| 22 | 🔴 | **【新发现 2026-11-29】预设默认模型建议值已明显滞后官方**（02 §6.1.1 的 7 个「未实测建议值」）：官方当前在用 `deepseek-flash`（旧名 `deepseek-v4-flash` 已退役）/ `kimi-k3.1-pro` / `glm-5.3` / `qwen4-max` / `MiniMax-M3.1-Flash` 等，预设里仍是上一代值（`deepseek-chat` / `moonshot-v1-8k` / `glm-4-flash` / `abab6.5s-chat` / `qwen-plus` / `deepseek-ai/DeepSeek-V3`）。**base_url 本身没问题**（见已闭环的 #4） | 改预设 = **产品口径变更** → 需补任务卡 + 头头批准（AGENT.md §6-1）；批准后同步改 `presets/*.rs` 的 `default_models` + 02 §6.1.1 + 价目表播种的模型 pattern |
 
 > 未列入本表的待办视为丢失：任何新待办必须入表。
