@@ -66,6 +66,7 @@
 | `docs/reviews/proposal-*.md` | 变更提案（范围变更 / 新卡 / 口径修订）；头头批准后才动 02 / 03 | 提新需求前先看有没有同题提案 |
 | `docs/reviews/2026-11-29-reality-check.md` | **实况核对留档**（2026-11-29）：§8 账本对账 + ⏳ 验证点实测（#4 base_url 逐家复核 / #8 Copilot 真机 / #6 #12 现状） | 想知道「账本写的和机器上真的一样吗」时 |
 | `docs/reviews/2026-11-29-copilot-matrix-cells.md` | **实测矩阵补格留档**（2026-11-29）：Copilot `tool_calls` / 多轮上下文两格的真机证据 + 判据口径 | 想知道「那两格怎么测的、判据是什么」时 |
+| `docs/reviews/2026-11-29-preset-default-models.md` | **预设默认模型对齐官方目录留档**（2026-11-29）：7 个默认模型的**逐家官方出处**（原文要点）+ 牌价联动 + 补播机制 | 想知道「默认模型为什么取这个值」时 |
 | `docs/adr/` | 架构决策记录（换型 / 重大取舍） | 改技术栈时 |
 | `scripts/` | 实测执行器：`security_check.py`（安全验收四条）、`channel_matrix.py`（矩阵）、`pi_models.py`（pi 片段）、`take_screenshot.ps1` / `take_screenshot_screen.ps1`（截图） | 跑实测 / 取截图时 |
 | `.workbuddy/memory/YYYY-MM-DD.md` | **agent 工作日志**（append-only）——**本地留存、不入库**（`.gitignore`）→ **从 git 克隆拿不到** | 仅本机追溯；**交接信息一律看本文件** |
@@ -116,15 +117,16 @@
 | T24 合规确认与启用开关（Copilot 半边） | 28 | `docs/reviews/T24-copilot-tos-and-enable.md` | `986582b` / `a12063e` |
 | T25 签到通用化 | 27 | `docs/reviews/T25-checkin-catalog-and-balance.md` | `59fd85f` / `7073a71` |
 | T26 UI 功能分组 | 27 | `docs/reviews/T26-ui-tabs.md` | `59fd85f` / `a906d9a` |
+| T27 预设默认模型对齐官方当前目录（维护卡） | — | `docs/reviews/2026-11-29-preset-default-models.md` | `d534c45` |
 
 完整提交链：`git log --oneline --grep='T21'`（提交信息带任务号）。
 
 ### 4.3 下一张卡怎么选
 
 - **设计上的最后一张卡是 T23（WorkBuddy adapter）**，但它**被付费前提卡住**（账本 #10）→ 付费前开不了。
-- **付费前仍可开的**：账本 #17 / #18（**需要先补任务卡 + 头头批准**，AGENT.md §6-1）、#19 / #20（验证类，代价小）、**#21 / #22（本轮新发现，同样需先补卡 + 批准）**。
+- **付费前仍可开的**：账本 #17 / #18（**需要先补任务卡 + 头头批准**，AGENT.md §6-1）、#19 / #20（验证类，代价小）、**#21（本轮新发现，同样需先补卡 + 批准）**、**#23（⏳ 验证点，⏳ 行不属 🔴 的「先补卡 + 批准」门槛 → 可直接开）**。
 - **付费前可推进但需外部输入**：#7（头头给群机器人地址）、#11 / #12（用户自用时实测）、#13 / #14（拿到任一 A 类渠道真实 key 后）、#2 / #5（同一前提）。
-- **付费前「开卡即做」的活**：~~账本 #8~~ → **已于 2026-11-29 闭环**（Copilot `tool_calls` / 多轮上下文两格实测全绿，02 §10.1 第 8 列已回填）。**当前没有「无外部条件、开卡即做」的项**：剩下的要么等外部条件（#2 / #5 / #7 / #11 / #12 / #13 / #14），要么需头头拍板（#17 / #18 / #21 / #22），要么本机无法做（#19 需 macOS）。
+- **付费前「开卡即做」的活**：~~账本 #8~~ → **已于 2026-11-29 闭环**（Copilot `tool_calls` / 多轮上下文两格实测全绿，02 §10.1 第 8 列已回填）；~~账本 #22~~ → **已于 2026-11-29 闭环**（T27：七个预设默认模型已按官方当前目录换新 + 牌价联动 + 迁移 v9 补播）。**当前只剩一项**：账本 **#23**（复核 `kimi-k3.1-pro` 的预填牌价，⏳ 验证点）—— 但它只是**数据核对**，性价比低。
 - **范围变更 / 新功能 → 走提案流程**（`docs/reviews/proposal-*.md` → 头头批准 → 更新 02 / 03 → 才动代码），不要直接开卡。
 
 ## 5. 未验证项
@@ -148,6 +150,8 @@
 9. **`PrintWindow` 拍不到 `position: fixed` 的浮层** → 浮层 / 弹窗截图一律用 `scripts/take_screenshot_screen.ps1`（屏幕实拍），窗口截图才用 `take_screenshot.ps1`。
 10. **`.ps1` 脚本必须存 UTF-8 带 BOM**（否则被按 GB2312 误读会吞掉换行 → 语法错误）；PowerShell 5.1 读中文文件要显式 `-Encoding UTF8`。
 11. **debug 构建走 devUrl（`http://localhost:1420`）不是 `dist/`** → 要看最新前端必须先起 vite，否则截到的是旧 bundle。
+12. **厂商定价页的价格表抓不到 → 改抓英文站静态表**：`platform.kimi.com/docs/pricing/chat.md`、`api-docs.deepseek.com/.../pricing` 的**价格表格在网页读取时渲染为空**（说明段落能取到、表格取不到）。**能直接抓到静态价格表的形式** = `www.alibabacloud.com/help/en/model-studio/<model>`（百炼国际文档，China (Beijing) 区域的**分档价**也在里面，**单位是 USD**，需按汇率换算再与我们的「元」比）。2026-11-29 用这招**排除**了「`qwen-plus` 牌价取错行」的疑点（留档 `docs/reviews/2026-11-29-preset-default-models.md` §4.3）。
+13. **价目表改常量 ≠ 已有库生效**：预填牌价走迁移 v8（只在**首次建库**时跑一次）→ 之后改 `DEFAULT_PRICES` 对**已有安装不生效**。新增 / 修正牌价行**必须配一个新迁移**做补播（`INSERT OR IGNORE` 重播 + 清掉失效 pattern 行，**不覆盖用户改过的价**）。
 
 ## 7. 上报规则（何时必须停下问头头）
 
@@ -187,6 +191,7 @@
 | 19 | 🟡 | **macOS launchd 分支未在真机验证**（本机是 Windows）—— 代码有 plist 生成分支，但真机只验过 Windows 计划任务路径 | 在 mac 上跑一次「注册 → 应用关闭后仍触发 → 注销」三证（口径同 T17） |
 | 20 | 🟡 | **Windows 计划任务默认「仅当用户登录时运行」** —— 用户**注销**后计划任务不触发 → 签到在注销态不跑（注意：与「**应用关闭**时仍触发」是两件事，后者已验 ✅）。**2026-11-29 实查补充**：两个任务都是 `Logon Mode: Interactive only` + `Power Management: Stop On Battery Mode, No Start On Batteries`；本机无电池，故电池条件本轮不构成因素 | 确认是否显式配置触发器 / 改用不依赖登录态的注册方式；属 T17 收尾，**需头头拍板是否要**（与 #21 同一决策） |
 | 21 | 🔴 | **【新发现 2026-11-29】计划任务在「用户会话未就绪」时被系统拒绝**：机器开机晚于任务触发时刻时（如本轮 `LastBootUpTime` = 08:49:25 vs MiniMax Code 任务 `Start Time` = 08:20:00），`Interactive only` 的任务被唤起时无交互桌面 → **`Last Result = 0x800710E0`（`ERROR_REQUEST_REFUSED`）** → **该站签到当日不跑**（应用关闭 → 无应用内补签兜底）。**已排除**：应用逻辑（手动 `schtasks /run` 立刻 `Last Result: 0` 且真跑成功、落库 `ok=1`）、「昨天忘了领」（同日 09:00 的 ModelScope 任务成功） | 修法涉及「是否放弃『仅当用户登录时运行』」→ **属产品口径变更，不自行裁决**（AGENT.md §6-3）：候选 = 注册时显式指定不依赖登录态的运行方式 / 补一个开机自检补签路径。**需头头拍板**后按 03 卡片执行；证据见 `docs/reviews/2026-11-29-reality-check.md` §4.1 |
-| 22 | 🔴 | **【新发现 2026-11-29】预设默认模型建议值已明显滞后官方**（02 §6.1.1 的 7 个「未实测建议值」）：官方当前在用 `deepseek-flash`（旧名 `deepseek-v4-flash` 已退役）/ `kimi-k3.1-pro` / `glm-5.3` / `qwen4-max` / `MiniMax-M3.1-Flash` 等，预设里仍是上一代值（`deepseek-chat` / `moonshot-v1-8k` / `glm-4-flash` / `abab6.5s-chat` / `qwen-plus` / `deepseek-ai/DeepSeek-V3`）。**base_url 本身没问题**（见已闭环的 #4） | 改预设 = **产品口径变更** → 需补任务卡 + 头头批准（AGENT.md §6-1）；批准后同步改 `presets/*.rs` 的 `default_models` + 02 §6.1.1 + 价目表播种的模型 pattern |
+| 22 | ✅ | ~~**【新发现 2026-11-29】预设默认模型建议值已明显滞后官方**（02 §6.1.1 的 7 个「未实测建议值」）~~ → **2026-11-29 已按各渠道官方当前模型目录全部换新**（T27）：DeepSeek `deepseek-chat` → **`deepseek-flash`**（官方 2026-04-24 条：`deepseek-chat` 于 **2026-07-24 停用**；2026-09-10 起只认 `deepseek-flash`）｜Kimi `moonshot-v1-8k` → **`kimi-k3.1-pro`**（官方模型列表页把它列在「**已下线模型**」）｜GLM `glm-4-flash` → **`glm-5.3-flash`**（**`glm-5.4` 的模型 API 尚未开放**——官方概览页明写「模型 API 将在完成安全评估后开放」→ 只能取当前可用的普惠档；上一代是免费档 → 同档取）｜MiniMax 国际 / 国内 `abab6.5s-chat` → **`MiniMax-M3.1-Flash`**（官方 Model List 在售 LLM 只有 M3.1-Flash 与 M3）｜百炼 `qwen-plus` → **`qwen3.7-plus`**（官方「选择模型」页主推 `qwen4-max` / `qwen3.7-plus` / `qwen3.8-flash`，`qwen-plus` 已不在推荐；上一代是均衡档 → **同档**取）｜硅基流动 `deepseek-ai/DeepSeek-V3` → **`deepseek-ai/DeepSeek-V4.1-Flash`**（V3 **2025-10-09 已下线**）。**牌价联动**：新增 `dashscope/qwen3.7-plus`（2 / 8 / 0.4 元每百万 tokens，取主列表价不取限时 8 折）+ 修正 `glm-5.3-flash-x` → **`glm-5.3-flashx`**（官方 Model Code 精确拼写；旧拼写**永不命中**）+ **新增迁移 v9 补播**（改常量只对新建库生效 → 已有库靠 v9 拿到新行，`INSERT OR IGNORE` 不覆盖用户改过的价）。**定性不变**：仍是「未实测建议值」；**不擅自给预设打 `stable` / `partial` 标**（属 #13） | —（已闭环，提交 `d534c45`）；口径见 02 §6.1.1 / §8.3 / §13 **v0.38**；任务卡 03 **T27**；留档 `docs/reviews/2026-11-29-preset-default-models.md` |
+| 23 | ⏳ | **【新发现 2026-11-29】`kimi-k3.1-pro` 的预填牌价本轮未重新核** —— 仍是 **2026-11-26 快照值** 13 / 68 / 1.3 元每百万 tokens。原因：`platform.kimi.com/docs/pricing/chat.md` 的**价格表格在网页读取时渲染为空**（说明段落能取到、表格取不到）→ 本轮无法逐项对照。**不影响 #22**：换的只是**模型名**（该 pattern 本就存在），且 #13 / #14 的实测矩阵不依赖牌价。**附带已排除**：曾疑 `dashscope/qwen-plus` 取错行（0.8 / 2 与同页 `Qwen-Plus-Character` 同价）→ **用官方英文静态价表排除**（China(Beijing) `Input<=128k` 档 = 0.115 / 0.287 / 0.023 USD，按 ~7.0–7.1 元/USD 反算**三数同时落在 0.8 / 2 / 0.16 上且共用同一汇率** → 预填行无误，见留档 §4.3） | 抓官方**英文站静态价表**（`www.alibabacloud.com/help/en/model-studio/<model>` 这类形式价格表能直接抓到，**单位是 USD**、需按汇率换算再与「元」比）逐条对照 → **预期结果** = 预填值与官方**主列表价**一致（分段计价取第一档、不取促销档 / 峰谷档）。**做法**：价目表补一条「英文静态表」复核入口，再把预填行统一重核一遍 |
 
 > 未列入本表的待办视为丢失：任何新待办必须入表。
