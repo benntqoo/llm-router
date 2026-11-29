@@ -250,4 +250,74 @@ mod tests {
         assert_eq!(config.group_id, None);
         assert!(config.extra_headers.is_empty());
     }
+
+    /// 02 §6.1.1（T27）：七个预设的默认模型必须是**官方当前在售**的模型名。
+    ///
+    /// 这里**写死期望值**而不是从常量推导 —— 从常量推导等于什么都没测。
+    #[test]
+    fn default_models_match_official_current_catalog() {
+        let expected: Vec<(&str, &str)> = vec![
+            ("deepseek", "deepseek-flash"),
+            ("kimi", "kimi-k3.1-pro"),
+            ("glm", "glm-5.3-flash"),
+            ("minimax_intl", "MiniMax-M3.1-Flash"),
+            ("minimax_cn", "MiniMax-M3.1-Flash"),
+            ("dashscope", "qwen3.7-plus"),
+            ("siliconflow", "deepseek-ai/DeepSeek-V4.1-Flash"),
+        ];
+        assert_eq!(all().len(), expected.len(), "02 §6.1.1 表体为 7 行");
+        for (provider, model) in expected {
+            let preset = find(provider).unwrap_or_else(|| panic!("应有预设 {provider}"));
+            assert_eq!(
+                preset.default_models.len(),
+                1,
+                "{provider} 应只带一条默认模型建议"
+            );
+            assert_eq!(
+                preset.default_models[0].0, model,
+                "{provider} 的默认上游模型名应是官方当前在售的 {model}"
+            );
+            assert_eq!(
+                preset.default_models[0].1, model,
+                "{provider} 的默认别名应与上游模型名相同（02 §6.1.1）"
+            );
+        }
+    }
+
+    /// 默认模型必须**能在价目表里查到牌价** —— 否则首笔请求的 `cost_micros`
+    /// 落 NULL（未知，02 §8.3），用户看到的成本就是空的。
+    ///
+    /// `minimax_intl` 例外：国际站按 **USD** 计价、**不预填**（02 §8.3 既有设计）。
+    #[test]
+    fn default_models_are_priced_except_usd_billed_intl() {
+        let store = crate::store::Store::open_in_memory().expect("打开内存库失败");
+        store
+            .with_conn(|conn| {
+                for preset in all() {
+                    let model = preset.default_models[0].0;
+                    let hit = crate::store::price::lookup(conn, preset.provider, model)?;
+                    if preset.provider == "minimax_intl" {
+                        assert!(
+                            hit.is_none(),
+                            "minimax_intl 按 USD 计价，不应有预填牌价"
+                        );
+                        continue;
+                    }
+                    let hit = hit.unwrap_or_else(|| {
+                        panic!(
+                            "{} 的默认模型 {} 在价目表里查不到牌价（成本会落 NULL）",
+                            preset.provider, model
+                        )
+                    });
+                    assert!(
+                        hit.input_per_1m > 0 || hit.output_per_1m > 0,
+                        "{} / {} 的牌价不应三档全为 0",
+                        preset.provider,
+                        model
+                    );
+                }
+                Ok(())
+            })
+            .expect("断言失败");
+    }
 }

@@ -18,6 +18,7 @@ pub fn preset() -> PresetDef {
         extra_headers: &[],
         tool_support: ToolSupport::Unknown,
         // 02 §6.1.1：默认模型建议（未实测，可改）
-        default_models: &[("deepseek-chat", "deepseek-chat")],
+        // 官方当前在用名：`deepseek-flash`（旧名 `deepseek-chat` 2026-07-24 已停用）
+        default_models: &[("deepseek-flash", "deepseek-flash")],
     }
 }

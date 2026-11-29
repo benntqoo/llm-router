@@ -18,6 +18,10 @@ pub fn preset() -> PresetDef {
         extra_headers: &[],
         tool_support: ToolSupport::Unknown,
         // 02 §6.1.1：默认模型建议（未实测，可改）
-        default_models: &[("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-V3")],
+        // 官方当前在售：`deepseek-ai/DeepSeek-V4.1-Flash`（旧名 `DeepSeek-V3` 2025-10-09 已下线）
+        default_models: &[(
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+        )],
     }
 }

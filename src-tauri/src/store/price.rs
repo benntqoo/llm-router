@@ -81,8 +81,10 @@ pub const DEFAULT_PRICES: &[(&str, &str, i64, i64, i64)] = &[
     ("glm", "glm-5.3", 8_000_000, 28_000_000, 2_000_000),
     // glm-5.3-flash：输入 0.8 元、输出 2.8 元、缓存命中 0.23 元
     ("glm", "glm-5.3-flash", 800_000, 2_800_000, 230_000),
-    // glm-5.3-flash-x：输入 2 元、输出 7 元、缓存命中 0.57 元
-    ("glm", "glm-5.3-flash-x", 2_000_000, 7_000_000, 570_000),
+    // glm-5.3-flashx：输入 2 元、输出 7 元、缓存命中 0.57 元
+    // **pattern 须照抄官方 Model Code**（`glm-5.3-flashx`，无多余连字符）——
+    // pattern 不含 `*` 即精确匹配，拼错则永不命中（02 §8.3）。
+    ("glm", "glm-5.3-flashx", 2_000_000, 7_000_000, 570_000),
     // glm-5.2：输入 8 元、输出 28 元、缓存命中 2 元
     ("glm", "glm-5.2", 8_000_000, 28_000_000, 2_000_000),
     // glm-5.1（<32K 档）：输入 6 元、输出 24 元、缓存命中 1.3 元
@@ -100,6 +102,9 @@ pub const DEFAULT_PRICES: &[(&str, &str, i64, i64, i64)] = &[
     // ── 阿里云百炼 ──
     // qwen-plus（输入 ≤128k 档，非思考模式）：输入 0.8 元、输出 2 元、缓存命中 0.16 元
     ("dashscope", "qwen-plus", 800_000, 2_000_000, 160_000),
+    // qwen3.7-plus（输入 ≤256k 档，**取主列表价**不取限时 8 折）：
+    // 输入 2 元、输出 8 元、缓存命中 0.4 元
+    ("dashscope", "qwen3.7-plus", 2_000_000, 8_000_000, 400_000),
     // ── MiniMax 国内站 ──
     // MiniMax-M3.1-Flash：输入 1 元、输出 4 元、缓存读取 0.10 元
     ("minimax_cn", "MiniMax-M3.1-Flash", 1_000_000, 4_000_000, 100_000),
@@ -435,6 +440,22 @@ pub fn seed_default_prices(conn: &Connection) -> rusqlite::Result<usize> {
 /// 播种预填牌价（迁移 `up_fn` 入口；迁移框架要求返回 `()`）。
 pub fn seed_default_prices_migration(conn: &Connection) -> rusqlite::Result<()> {
     seed_default_prices(conn).map(|_| ())
+}
+
+/// 补播预填牌价（迁移 v9 入口；T27）。
+///
+/// v8 只在**首次建库**时跑一次 → 之后改 `DEFAULT_PRICES` 常量对**已有库不生效**。
+/// 本函数把整表 `INSERT OR IGNORE` **重播**一遍（**不覆盖用户改过的价**），
+/// 并清掉**已失效的 pattern 行**——拼错的名字永远命中不了，留着只会误导用户。
+pub fn reseed_default_prices_migration(conn: &Connection) -> rusqlite::Result<()> {
+    seed_default_prices(conn)?;
+    // 已失效的 pattern：官方 Model Code 精确拼写是 `glm-5.3-flashx`（02 §8.3），
+    // 旧行 `glm-5.3-flash-x` 匹配不到任何官方模型名 → 删掉。
+    conn.execute(
+        "DELETE FROM price WHERE provider = 'glm' AND model_pattern = 'glm-5.3-flash-x'",
+        [],
+    )?;
+    Ok(())
 }
 
 /// 重算某个 provider 的历史用量成本；返回重算的行数。
@@ -792,5 +813,73 @@ mod tests {
         }
         // 国际站按 USD 计价，不做汇率折算 → 不预填
         assert!(!providers.contains("minimax_intl"));
+    }
+
+    /// v9 必须在迁移列表里 —— 否则「改常量只对新建库生效」的老问题会重现（T27）。
+    #[test]
+    fn migration_v9_reseeds_prices() {
+        let versions: Vec<i64> = crate::store::migrations::MIGRATIONS
+            .iter()
+            .map(|m| m.version)
+            .collect();
+        assert!(versions.contains(&9), "迁移列表应含 v9（补播预填牌价）");
+    }
+
+    /// 迁移 v9：已有库（v8 已跑过）也要能拿到**新增**的牌价行、
+    /// **清掉失效的 pattern 行**，且**不覆盖用户改过的价**（T27）。
+    #[test]
+    fn reseed_adds_new_rows_to_existing_store_without_touching_user_edits() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let store = Store::open(dir.path().join("store.db")).expect("打开库");
+        store
+            .with_conn(|conn| {
+                // 模拟「老库」：没有新增的行，且留着一行已失效的 pattern
+                conn.execute(
+                    "DELETE FROM price WHERE provider = 'dashscope' AND model_pattern = 'qwen3.7-plus'",
+                    [],
+                )?;
+                conn.execute(
+                    "INSERT INTO price (provider, model_pattern, input_per_1m, output_per_1m)
+                     VALUES ('glm', 'glm-5.3-flash-x', 1, 2)",
+                    [],
+                )?;
+                // 用户改过 deepseek-flash 的价
+                conn.execute(
+                    "UPDATE price SET input_per_1m = 999000000
+                     WHERE provider = 'deepseek' AND model_pattern = 'deepseek-flash'",
+                    [],
+                )?;
+                // 跑 v9 的补播
+                reseed_default_prices_migration(conn)?;
+                Ok(())
+            })
+            .expect("补播失败");
+
+        store
+            .with_conn(|conn| {
+                // 新增的行补上了
+                let hit = lookup(conn, "dashscope", "qwen3.7-plus")?
+                    .expect("qwen3.7-plus 应已补上");
+                assert_eq!(hit.input_per_1m, 2_000_000);
+                assert_eq!(hit.output_per_1m, 8_000_000);
+                assert_eq!(hit.cache_read_per_1m, 400_000);
+                // 正确拼写的 pattern 在，失效的那个被清掉
+                assert!(
+                    lookup(conn, "glm", "glm-5.3-flashx")?.is_some(),
+                    "glm-5.3-flashx 应在"
+                );
+                let stale: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM price
+                     WHERE provider = 'glm' AND model_pattern = 'glm-5.3-flash-x'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(stale, 0, "失效的 pattern 行应被清掉");
+                // 用户改过的价没被动
+                let hit = lookup(conn, "deepseek", "deepseek-flash")?.expect("应命中");
+                assert_eq!(hit.input_per_1m, 999_000_000, "用户改过的价不能被覆盖");
+                Ok(())
+            })
+            .expect("断言失败");
     }
 }

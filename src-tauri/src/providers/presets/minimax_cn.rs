@@ -27,6 +27,7 @@ pub fn preset() -> PresetDef {
         extra_headers: &[],
         tool_support: ToolSupport::Unknown,
         // 02 §6.1.1：默认模型建议（未实测，可改）
-        default_models: &[("abab6.5s-chat", "abab6.5s-chat")],
+        // 官方当前在售 LLM：`MiniMax-M3.1-Flash` / `MiniMax-M3`（旧名 `abab6.5s-chat` 已退场）
+        default_models: &[("MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash")],
     }
 }

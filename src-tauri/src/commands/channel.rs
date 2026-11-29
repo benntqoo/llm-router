@@ -377,6 +377,7 @@ mod tests {
         assert_eq!(input.base_url, "https://api.deepseek.com");
         assert_eq!(input.meta.path_chat.as_deref(), Some("/v1/chat/completions"));
         assert_eq!(input.models.len(), 1);
-        assert_eq!(input.models[0].alias, "deepseek-chat");
+        assert_eq!(input.models[0].alias, "deepseek-flash");
+        assert_eq!(input.models[0].upstream_id, "deepseek-flash");
     }
 }

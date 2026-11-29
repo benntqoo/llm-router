@@ -409,7 +409,9 @@ OS 原生保护（DPAPI CurrentUser / macOS Keychain）
 
 > **base_url 已逐家按官方文档复核（2026-11-29，⏳ 验证点已闭环）**：DeepSeek `https://api.deepseek.com`（官方 OpenAI `base_url` 原值）｜Kimi `https://api.moonshot.cn`（官方示例 `base_url="https://api.moonshot.cn/v1"`；**文档站已迁 `platform.kimi.com`，API 域名不变**）｜GLM `https://open.bigmodel.cn`（官方 `base_url` 字面量 `https://open.bigmodel.cn/api/paas/v4/`，本项目把 `/api/paas/v4` 放在路径模板里 → **拼装结果等价**）｜百炼 `https://dashscope.aliyuncs.com`（官方**建议**迁业务空间专属域名 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，但**旧域名仍可正常使用**）｜硅基流动 `https://api.siliconflow.cn`（官方写作 `…/v1`，本项目把 `/v1` 放在路径模板里 → **最终 URL 等价**）｜MiniMax 国际 `https://api.minimax.io`（与 §4.2 一致）。
 >
-> **结论：7 个预设的 base_url 与出站路径全部对得上，无一需要改。** 但 **§6.1.1 的默认模型建议值已明显滞后官方**（官方当前在用 `deepseek-flash` / `kimi-k3.1-pro` / `glm-5.3` / `qwen4-max` / `MiniMax-M3.1-Flash` 等）——**改预设属产品口径变更，本轮不擅自动**，已记为待办（`HANDOFF.md` §8 账本 #22）。证据见 `docs/reviews/2026-11-29-reality-check.md` §3.1。
+> **结论：7 个预设的 base_url 与出站路径全部对得上，无一需要改。**
+>
+> **§6.1.1 的默认模型建议值已于 2026-11-29 按各渠道官方当前模型目录更新**（账本 #22 已闭环）：旧的 7 个值（`deepseek-chat` / `moonshot-v1-8k` / `glm-4-flash` / `abab6.5s-chat` / `qwen-plus` / `deepseek-ai/DeepSeek-V3`）**全部已退役或不再主推**；新值与选取口径见 §6.1.1，证据留档 `docs/reviews/2026-11-29-preset-default-models.md`。
 
 预设是**纯数据**（`presets/*.rs` 返回 `PresetDef`）：新增一个 OpenAI 兼容渠道 = 填一张表单（base_url / 路径模板 / 鉴权样式 / group_id 等 meta），**零代码**。
 
@@ -417,17 +419,36 @@ OS 原生保护（DPAPI CurrentUser / macOS Keychain）
 
 为了让「选中预设后**仅剩填 key 一步**」成立，每个预设额外带一条**默认模型**（上游模型名 = 默认别名）：
 
-| 预设 | 默认上游模型名（= 默认别名） |
-|---|---|
-| DeepSeek | `deepseek-chat` |
-| Kimi | `moonshot-v1-8k` |
-| GLM | `glm-4-flash` |
-| MiniMax 国际 | `abab6.5s-chat` |
-| MiniMax 国内 | `abab6.5s-chat` |
-| 阿里百炼 | `qwen-plus` |
-| 硅基流动 | `deepseek-ai/DeepSeek-V3` |
+| 预设 | 默认上游模型名（= 默认别名） | 上一代值（现状） |
+|---|---|---|
+| DeepSeek | `deepseek-flash` | `deepseek-chat` —— **2026-07-24 已停用** |
+| Kimi | `kimi-k3.1-pro` | `moonshot-v1-8k` —— 官方标「**已下线**」 |
+| GLM | `glm-5.3-flash` | `glm-4-flash` —— 已不在官方最新模型表 |
+| MiniMax 国际 | `MiniMax-M3.1-Flash` | `abab6.5s-chat` —— 已不在官方模型列表 |
+| MiniMax 国内 | `MiniMax-M3.1-Flash` | `abab6.5s-chat` —— 同上 |
+| 阿里百炼 | `qwen3.7-plus` | `qwen-plus` —— 已不在官方推荐列表 |
+| 硅基流动 | `deepseek-ai/DeepSeek-V4.1-Flash` | `deepseek-ai/DeepSeek-V3` —— **2025-10-09 已下线** |
 
-这些是**公开常识的默认建议值，不是实测结论**——02 §10.1 的实测矩阵（T10）跑完之前一律按「未验证」对待，用户可随时改。UI 上标注「默认建议（未实测，可改）」。
+**选取口径（2026-11-29 定，后续沿用）**：取该渠道**官方当前在售、且被官方文档主推**的对话模型。
+
+- 上一代值若有**明确对位档位**（普惠 / 均衡 / 同系列），取**同档位**的当前在售模型，**不擅自升到旗舰档**；
+- 无对位档位时，取官方主推的**主力模型**（旗舰亦可）；
+- 三条硬约束：**① 当前在售**（不选官方标「已下线 / 已下线 / 已退役」的名字）；**② 官方主推**（在官方模型列表 / 定价页的在售表里）；**③ 能查到预填牌价**（见下方「牌价联动」）。
+
+这些仍是**未实测的默认建议值，不是实测结论**——02 §10.1 的实测矩阵（T10）跑完之前一律按「未验证」对待，用户可随时改。UI 上标注「默认建议（未实测，可改）」。
+
+> **取值依据（2026-11-29 逐家核官方文档；完整留档 `docs/reviews/2026-11-29-preset-default-models.md`）**：
+>
+> | 预设 | 官方出处 | 原文要点 |
+> |---|---|---|
+> | DeepSeek | `api-docs.deepseek.com` 更新日志 + 模型&价格页 | 2026-04-24 条：「旧有的两个模型名 `deepseek-chat` 与 `deepseek-reasoner` 将于三个月后（**2026-07-24**）停止使用」；2026-09-10 条：「将模型名称更改为 **`deepseek-flash`** 即可调用最新的 V4.1 Flash 模型」；价格页注(1)：「**模型名请使用 `deepseek-flash`**」 |
+> | Kimi | `platform.kimi.com/docs/models`（模型列表） | 「**已下线模型**」表列有 `moonshot-v1-8k`；「**多模态模型**」表在售 = `kimi-k3.1-pro` / `kimi-k3.1-pro-highspeed` / `kimi-k3`，其中 `kimi-k3.1-pro` 为旗舰（3 万亿参数、1M 上下文） |
+> | GLM | `docs.bigmodel.cn` 模型概览 + API 定价 + GLM-5.3-Flash 页 | 模型概览顶部 TIP：「GLM-5.4 已向 GLM Coding Plan 全量用户开放。**模型 API 将在完成安全评估后开放**」→ `glm-5.4` **不可用**；定价页「最新模型」表只有 GLM-5.3 / GLM-5.3-Flash / GLM-5.3-FlashX；Model Code 明写 **`glm-5.3-flash`**；上一代 `glm-4-flash` 属免费档 → **同档**取 `glm-5.3-flash` |
+> | MiniMax 国际 / 国内 | `platform.minimax.io/docs/faq/models`（Model List） | 「Available Models → LLM」**仅** `MiniMax-M3.1-Flash` 与 `MiniMax-M3`；`abab6.5s-chat` 不在列表内 |
+> | 阿里百炼 | `help.aliyun.com/zh/model-studio/models`（选择模型） | 文本生成主推三档：`qwen4-max`（复杂推理与编程）/ **`qwen3.7-plus`（性能、速度与成本均衡）** / `qwen3.8-flash`（快速且低成本）；`qwen-plus` 已不在推荐 → 上一代是均衡档 → **同档**取 `qwen3.7-plus` |
+> | 硅基流动 | `siliconflow.cn/pricing`（实时价）+ `docs.siliconflow.cn` 更新公告 | 公告：`deepseek-ai/DeepSeek-V3` 于 **2025-10-09 下线**；实时价格页「对话模型」在售首个即 **`deepseek-ai/DeepSeek-V4.1-Flash`**（¥2 / ¥8 / ¥0.04） |
+>
+> **牌价联动**：默认模型改了，就必须能在价目表里查到牌价，否则 `cost_micros` 落 **NULL（未知）**（§8.3）。六个人民币渠道的默认模型**均有对应预填行**；`minimax_intl` 按 **USD** 计价、**不预填**（设计如此 → 成本显示为未知，不折算汇率）。
 
 #### 6.1.2 自定义 OpenAI 兼容渠道的表单字段
 
@@ -1586,14 +1607,15 @@ cost_micros = round( ( 可计费输入   × input_per_1m
 |---|---|---|
 | `deepseek` | `api-docs.deepseek.com/zh-cn/quick_start/pricing` | **峰谷定价**：空闲价 = 高峰价的一半（高峰 = 周一至周五 9:00–12:00、14:00–18:00）。表里存**高峰价**（列表价），空闲时段实际约一半 |
 | `kimi` | `platform.kimi.com/docs/pricing/chat` | 单档价；缓存写入另有 TTL 档（5min/1h），本表只记缓存读取价 |
-| `glm` | `docs.bigmodel.cn/cn/guide/start/pricing` | **分段计价**（按单次请求的输入长度分档，GLM-4.7 还要看输出长度）；表里存**第一档**（输入 <32K） |
-| `dashscope` | `bailian.console.aliyun.com` 模型价格页 | qwen-plus 的「输入 ≤128k」档；思考模式另有一档 |
+| `glm` | `docs.bigmodel.cn/cn/guide/start/pricing` | **分段计价**（按单次请求的输入长度分档，GLM-4.7 还要看输出长度）；表里存**第一档**（输入 <32K）。**pattern 须照抄官方 Model Code**（`glm-5.3-flash` / `glm-5.3-flashx` / `glm-5.3-flashx-legal`，**无多余连字符**）——pattern 不含 `*` 即精确匹配，拼错则永不命中 |
+| `dashscope` | `bailian.console.aliyun.com` 模型价格页 | **取主列表价**（不取限时 8 折）：`qwen3.7-plus` = 输入 2 / 输出 8 / 缓存命中 0.4（元每百万 tokens）；`qwen-plus` 取「输入 ≤128k」档；思考模式另有一档 |
 | `minimax_cn` | `platform.minimax.cn/docs/guides/pricing-paygo` | MiniMax-M3 的「≤512K 输入」档（永久五折后的现价） |
 | `siliconflow` | `siliconflow.cn/pricing` | 部分模型分夜间 / 白天两档，表里存主档 |
 
 **已知限制**：
 
 - 价目表是**单一价目快照**，**厂商调价不会自动跟随**——每条都可编辑，改一下即可。
+- **补播机制**：预填牌价会随版本增补，但**改常量只对新建库生效**（迁移 v8 只在首次建库时跑一次）→ 已有库靠**新增迁移**补播（v9：`INSERT OR IGNORE` 重播全表 + 清掉已失效的 pattern 行）。补播同样是 `INSERT OR IGNORE`，**不覆盖用户改过的价**。
 - **分段 / 峰谷 / 优先级服务（priority 1.5 倍）等多档定价无法用"每模型一组三价"表达**，本表只取一档；真实账单以厂商为准。
 - 口径假定 **`prompt_tokens` 含缓存命中 token**（OpenAI 语义）。v1 全部出站渠道均为 OpenAI 协议，满足该假定；
   将来接入 Anthropic 协议上游（v2）时，须先把 `cache_read_tokens` 并入 `prompt_tokens` 再入库，否则会**低估**输入成本。
@@ -1853,3 +1875,4 @@ python scripts/security_check.py `
 | v0.35 | 2026-11-28 | **T24 合规确认与渠道启用开关（头头 2026-11-28 拍板「做 Copilot 半边」）**：**新增 §6.8「合规确认与渠道启用开关」**——① **问题**：AGENT.md §5.5 要求「Copilot / WorkBuddy 反代默认关闭 + 首次启用强制 ToS 确认弹窗」，但 T20 / T21 只做了「取凭证 + 模型目录」，**启用入口一直空着** → 渠道恒为 `enabled = 0`、模型**永不**出现在 `GET /v1/models`，**M4 判据③ 对 Copilot 无法闭环**；② **受限渠道清单是纯数据**（`providers::compliance::RESTRICTED_PROVIDERS`，本期只有 `copilot`）→ WorkBuddy 半边后置时只加一行 + 一段声明（**不重写本节**）；③ **三条硬口径**：**默认关闭**（创建即 `enabled = 0`）｜**首次启用强制确认**（没有有效确认记录 → **后端拒绝启用**）｜**关闭永远不需要确认**（安全方向不设门槛）；④ **确认记录存在 `channel.meta_json`**（**不改 schema、不加迁移**）：`tos_accepted_at`（Unix 秒）+ `tos_statement_version`（声明版本，如 `copilot-tos-2026-11-28`）——**服务端管理的字段**，`save_channel` 写 `meta_json` 时**保留旧值**，**前端不能设置或清除**；记录**跟着渠道走**（删渠道自动清干净）；**声明版本不匹配 = 没确认过**（改文案要重新确认）；⑤ **后端强制点**（合规不靠前端）：`channel_save`（通用渠道表单勾「启用」也会走到）｜`channel_set_enabled`（新增 IPC）｜`copilot_tos_accept`（新增 IPC，**只记录确认、不启用** → 确认与启用分两步便于审计）；错误信息必须**指路**（「请先在『GitHub Copilot 授权』面板确认 ToS」）；⑥ **前端交互**：Copilot 面板新增「渠道启用（T24）」区块（开关 + 状态说明），点开启若未确认 → **弹模态框**（声明原文逐字 + 「我已阅读并确认」复选框 + 「确认并启用」/「取消」），**取消则渠道保持关闭且不记录任何东西**；通用渠道面板对受限渠道显示「需先在 Copilot 面板确认 ToS」提示；⑦ **边界**：不引第三方依赖（模态框自己写）、**不新增数据库迁移**、**WorkBuddy 半边不做**（等合规凭证） |
 | v0.36 | 2026-11-29 | **§8 账本对账 + ⏳ 验证点实测（无新功能）**：① **§6.1 base_url 逐家按官方文档复核完成**（2026-11-29）——DeepSeek `https://api.deepseek.com`（官方 OpenAI `base_url` 原值）｜Kimi `https://api.moonshot.cn`（**文档站已迁 `platform.kimi.com`，API 域名不变**）｜GLM `https://open.bigmodel.cn`（官方 `base_url` 字面量 `https://open.bigmodel.cn/api/paas/v4/`，本项目把 `/api/paas/v4` 放路径模板 → **拼装结果等价**）｜百炼 `https://dashscope.aliyuncs.com`（官方**建议**迁业务空间专属域名 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`，**旧域名仍可正常使用**）｜硅基流动 `https://api.siliconflow.cn`（官方写 `…/v1`，本项目把 `/v1` 放路径模板 → **最终 URL 等价**）｜MiniMax 国际 `https://api.minimax.io`（与 §4.2 一致）→ **7 个预设的 base_url 与出站路径全部对得上，无一需要改**；② **§6.1.1 默认模型建议值已滞后官方**（官方当前在用 `deepseek-flash` / `kimi-k3.1-pro` / `glm-5.3` / `qwen4-max` / `MiniMax-M3.1-Flash`）→ **改预设属产品口径变更，本轮不擅自动**，记为待办（HANDOFF §8 #22）；③ **Copilot 真机链路复核**（`cargo run --example copilot_outbound`，全程真实上游）——`ensure_token` **自动刷新成功**（库里那份已过期 2026-11-28 22:55 仍能换出新 token → **T20 自动续期机制在真机上成立**）｜模型目录收录 **19 个**｜出站 URL `https://api.individual.githubcopilot.com/chat/completions`（不带 `/v1`）｜R-6 四头与 §6.2.2 逐条一致｜`x-request-id` 每次不同｜**经真网关流式 + 非流式均成功**（`usage_log` → `status=success estimated=0`）｜**Drop 守卫复查：渠道已还原 `enabled=0`**（守住 AGENT.md §5.5）；④ **Windows 计划任务「用户会话未就绪时被拒」新发现**——机器开机晚于任务触发时刻时（本轮 08:49 开机 vs 08:20 触发），`Logon Mode: Interactive only` 的任务以 **`0x800710E0`（`ERROR_REQUEST_REFUSED`）** 失败、签到当日不跑，而手动 `schtasks /run` 立刻成功 → 修法涉及「是否放弃仅当用户登录时运行」，**属口径变更 → 不自行裁决**，记为待办（HANDOFF §8 #21）；⑤ **T18 成功路径 ①③ 已由真机自动达成**（ModelScope 次日首次运行的差值 > 0 分支**自己跑出来了**：11-28 / 11-29 各 +200 魔粒，`account.quota_json` 已回写 `points=200`）→ §7.4 §5 的未验证项相应收口；⑥ **本轮零产品代码改动**、零 schema 改动、真机库**全程只读**（唯一写操作是手动触发一次计划任务，产出正常 `checkin_result`）。留档 `docs/reviews/2026-11-29-reality-check.md` |
 | v0.37 | 2026-11-29 | **T10 §10.1 第 8 列补格（Copilot `tool_calls` / 多轮上下文，账本 #8）**：① **两格全绿** —— `tool_calls` ✔（body 带 `tools` 1 个 function `get_weather` + `tool_choice=auto` → 上游回 **`tool_calls` 1 条**：`function.name=get_weather`、`arguments={"city":"北京"}`（参数正确抽取）、**`finish_reason="tool_calls"`**）；多轮上下文 ✔（第一轮记住**自造词**「紫罗兰七号」→ 第二轮问「那个词是什么」→ 回答**「紫罗兰七号」**）；② **判据口径**（本次定，后续复用）——`tool_calls` 判上游回 `choices[0].message.tool_calls`（**回空也是结论**，不重试不换模型不猜）；多轮上下文判**第二轮能否引用第一轮的指定词**（用**自造暗号**做硬判据，不用「你还记得吗」这类主观问法）；**两格都经真网关打** → 验的是「**预设 + 网关改写（R-1~R-8）**」的**联合属性**（入站 `parse_chat_request` 只提取 `model` + `stream`，其余 body 原样透传 → R-8；出站 R-1 只替换 `model` → **`tools` / 多轮 `messages` 不被触碰**）；③ **`reasoning` 对 Copilot 仍是 `n/a`（不适用 ≠ 未测）** —— `gpt-4o` 家族不出 `reasoning_content`，上游目录里带 reasoning 的模型走 `/responses` 端点、**不在 v1 收录范围**（§6.2.2）→ v2 支持 Responses 入站时需重测；④ **只改真机验收工具**（`examples/copilot_outbound.rs`：抽出 `run_chat_with_body` 让 body 由调用方给 + 新增 ⑥⑦ 两段实测）→ **零产品代码改动、零 schema 改动**；`usage_log` 新增 5 行全 `estimated=0`（**prompt token 数本身即旁证**：⑥ 的 60 > 普通一轮 13 = tools 定义进了 body，⑦ 第二轮 57 > 第一轮 26 = 历史带过去了）；**渠道终态 `enabled=0`**（Drop 守卫守住 AGENT.md §5.5）；⑤ **不擅自给预设打 `stable` / `partial` 标** —— 那是 #13 的 A 类渠道判定范围；留档 `docs/reviews/2026-11-29-copilot-matrix-cells.md` |
+| v0.38 | 2026-11-29 | **预设默认模型对齐官方当前目录（账本 #22，T27）**：① **§6.1.1 七个「未实测建议值」全部换新**——DeepSeek `deepseek-chat` → **`deepseek-flash`**（旧名 **2026-07-24 已停用**；2026-09-10 起官方只认 `deepseek-flash`）｜Kimi `moonshot-v1-8k` → **`kimi-k3.1-pro`**（旧名官方标「**已下线**」；在售仅 `kimi-k3.1-pro` / `-highspeed` / `kimi-k3`）｜GLM `glm-4-flash` → **`glm-5.3-flash`**（**`glm-5.4` 的模型 API 尚未开放**——官方概览页明写「模型 API 将在完成安全评估后开放」→ 只能取当前可用的普惠档）｜MiniMax 国际 / 国内 `abab6.5s-chat` → **`MiniMax-M3.1-Flash`**（官方 Model List 在售 LLM 只有 `MiniMax-M3.1-Flash` 与 `MiniMax-M3`）｜百炼 `qwen-plus` → **`qwen3.7-plus`**（官方「选择模型」页主推三档 `qwen4-max` / `qwen3.7-plus` / `qwen3.8-flash`，`qwen-plus` 已不在推荐；上一代是均衡档 → **同档**取 `qwen3.7-plus`）｜硅基流动 `deepseek-ai/DeepSeek-V3` → **`deepseek-ai/DeepSeek-V4.1-Flash`**（V3 **2025-10-09 已下线**）；② **§6.1.1 新增「选取口径」段**（本次定，后续沿用）——取官方**当前在售且被官方文档主推**的对话模型；上一代有明确对位档位则取**同档**（不擅自升旗舰），无对位则取官方主推主力；三条硬约束 = **在售 / 主推 / 能查到预填牌价**；③ **牌价联动（§8.3 同步）**——新增 `dashscope/qwen3.7-plus` 行（输入 2 / 输出 8 / 缓存命中 0.4 元每百万 tokens，**取主列表价不取限时 8 折**）；**修正** `glm` 的 `glm-5.3-flash-x` → **`glm-5.3-flashx`**（官方 Model Code 精确拼写，pattern 不含 `*` 即精确匹配 → 旧拼写**永不命中**）；④ **新增迁移 v9 `reseed_default_prices`**——预填牌价**改常量只对新建库生效**（v8 只在首次建库跑一次）→ 已有库靠 v9 补播（`INSERT OR IGNORE` 重播全表 + 清掉已失效的 `glm-5.3-flash-x` 行；**不覆盖用户改过的价**）；⑤ **定性不变**——仍是「**未实测建议值**」，不因取值来自官方文档就升级成实测结论；**不擅自给预设打 `stable` / `partial` 标**（属 #13 范围）；留档 `docs/reviews/2026-11-29-preset-default-models.md` |

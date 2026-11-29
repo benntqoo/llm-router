@@ -231,11 +231,11 @@ async fn acceptance_preset_channel_saves_with_preset_defaults() {
     assert_eq!(saved.meta.path_chat.as_deref(), Some("/v1/chat/completions"));
     assert_eq!(saved.meta.auth_style.as_deref(), Some("bearer"));
     assert_eq!(saved.models.len(), 1);
-    assert_eq!(saved.models[0].alias, "deepseek-chat");
+    assert_eq!(saved.models[0].alias, "deepseek-flash");
 
     let aliases = model_aliases(&f).await;
     assert!(
-        aliases.contains(&"deepseek-chat".to_string()),
+        aliases.contains(&"deepseek-flash".to_string()),
         "预设渠道的别名应出现在 /v1/models，实际 {aliases:?}"
     );
 }

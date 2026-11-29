@@ -19,6 +19,7 @@ pub fn preset() -> PresetDef {
         extra_headers: &[],
         tool_support: ToolSupport::Unknown,
         // 02 §6.1.1：默认模型建议（未实测，可改）
-        default_models: &[("glm-4-flash", "glm-4-flash")],
+        // 官方当前可用的普惠档：`glm-5.3-flash`（`glm-5.4` 的模型 API 尚未开放）
+        default_models: &[("glm-5.3-flash", "glm-5.3-flash")],
     }
 }

@@ -20,6 +20,7 @@ pub fn preset() -> PresetDef {
         extra_headers: &[],
         tool_support: ToolSupport::Unknown,
         // 02 §6.1.1：默认模型建议（未实测，可改）
-        default_models: &[("qwen-plus", "qwen-plus")],
+        // 官方当前主推的均衡档：`qwen3.7-plus`（旧名 `qwen-plus` 已不在推荐列表）
+        default_models: &[("qwen3.7-plus", "qwen3.7-plus")],
     }
 }

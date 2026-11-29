@@ -246,6 +246,16 @@ M4 中 WorkBuddy 存在协议不确定性（T22 抓包），允许降级交付�
 
 > M5 合计 ≈ 1.5d。**两卡均不被 WorkBuddy 付费前提阻塞。**
 
+### 维护卡（不属任何里程碑判据）
+
+**T27 预设默认模型对齐官方当前目录** `0.5d` · 依赖 T8 T13
+- 目标：把 02 §6.1.1 的 **7 个「未实测建议值」**按各渠道**官方当前模型目录**更新（账本 #22）——旧的 7 个值**全部已退役或不再主推**（`deepseek-chat` 2026-07-24 停用 / `moonshot-v1-8k` 官方标已下线 / `abab6.5s-chat` 已不在模型列表 / `deepseek-ai/DeepSeek-V3` 2025-10-09 下线 / `glm-4-flash` / `qwen-plus` / `deepseek-ai/DeepSeek-V3` 已不在官方最新或推荐列表）。
+- **卡片补全（2026-11-29，头头批准开卡）**：口径见 02 **§6.1.1**（选取口径）+ **§8.3**（牌价联动与补播机制），§13 **v0.38**；证据留档 `docs/reviews/2026-11-29-preset-default-models.md`。
+  - **产出**：① `src-tauri/src/providers/presets/*.rs` 七个文件的 `default_models`；② 02 §6.1.1 的默认模型表 + 选取口径 + 官方出处；③ `store::price::DEFAULT_PRICES`（补 `dashscope/qwen3.7-plus`、修正 `glm-5.3-flash-x` → `glm-5.3-flashx`）；④ **迁移 v9 `reseed_default_prices`**。
+  - **验收判据**：① 七个预设的 `default_models` 全部指向**官方当前在售**的模型名；② 除 `minimax_intl`（USD 计价，**设计如此不预填**）外，**每个默认模型都能在价目表里查到牌价**（否则 `cost_micros` 落 NULL = 未知）；③ **v9 迁移后已有库也能补上**新行（`INSERT OR IGNORE`，**不覆盖用户改过的价**）；④ 旧失效 pattern 行被清掉；⑤ `cargo test --all-targets` 全绿；⑥ **定性不变**——仍是「未实测建议值」。
+  - **边界（不做）**：**不擅自给预设打 `stable` / `partial` 标**（属 #13 的 A 类渠道判定范围）；**不改 `base_url` / 出站路径**（#4 已逐家复核过，全部对得上）；**不改「未实测」定性**；不重核全部 47 行牌价（那是独立的价目表维护问题）。
+  - **完成状态（2026-11-29）**：✅ **验收通过**——6 条判据逐条全绿；**逐家核官方文档取证**（DeepSeek 更新日志 + 价格页 / Kimi 模型列表页 / GLM 模型概览 + 定价页 + Model Code / MiniMax Model List / 百炼「选择模型」页 + 控制台模型广场价格 / 硅基流动实时价格页 + 更新公告）；**新值** = `deepseek-flash` / `kimi-k3.1-pro` / `glm-5.3-flash` / `MiniMax-M3.1-Flash`（国际 + 国内）/ `qwen3.7-plus` / `deepseek-ai/DeepSeek-V4.1-Flash`；**牌价联动** = 新增 `dashscope/qwen3.7-plus`（2 / 8 / 0.4 元每百万 tokens，取主列表价不取限时 8 折）+ 修正 `glm-5.3-flash-x` → `glm-5.3-flashx`（官方 Model Code 精确拼写，旧拼写**永不命中**）；**迁移 v9** 补播（老库也能拿到新行，**不覆盖用户改过的价**）；回归 Rust **543/0/4**（新增 4 条单测，0 告警）；留档 `docs/reviews/2026-11-29-preset-default-models.md`。
+
 ---
 
 ## 3. 依赖关系图

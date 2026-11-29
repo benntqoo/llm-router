@@ -116,6 +116,20 @@ pub const MIGRATIONS: &[Migration] = &[
         down: &["DELETE FROM price;"],
         up_fn: Some(crate::store::price::seed_default_prices_migration),
     },
+    Migration {
+        // 补播预填牌价（T27；02 §8.3「补播机制」）。
+        // v8 只在首次建库时跑一次 → 之后改 `DEFAULT_PRICES` 常量对**已有库不生效**。
+        // 本迁移把整表 `INSERT OR IGNORE` 重播（不覆盖用户改过的价），
+        // 并清掉已失效的 pattern 行（`glm-5.3-flash-x` → 官方真名 `glm-5.3-flashx`）。
+        version: 9,
+        name: "reseed_default_prices",
+        up: &[],
+        down: &[
+            "DELETE FROM price WHERE provider = 'dashscope' AND model_pattern = 'qwen3.7-plus';",
+            "DELETE FROM price WHERE provider = 'glm' AND model_pattern = 'glm-5.3-flashx';",
+        ],
+        up_fn: Some(crate::store::price::reseed_default_prices_migration),
+    },
 ];
 
 /// 确保版本表存在。
