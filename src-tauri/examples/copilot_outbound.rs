@@ -1,11 +1,16 @@
-//! 真机验收工具：Copilot 出站适配（T21；02 §6.2.2）。
+//! 真机验收工具：Copilot 出站适配（T21；02 §6.2.2）+ **实测矩阵补格**（T10 §10.1 第 8 列）。
 //!
-//! 做五件事（**全程真实上游**）：
+//! 做八件事（**全程真实上游**）：
 //! ① 报告 Copilot 渠道状态（出站域名 / 是否启用 / 已有模型数）；
 //! ② 确认真实的 Copilot token（**不回显**）并打印到期时刻；
 //! ③ **真实拉一次模型目录**（`GET {api}/models`）→ 打印收录结果并落库；
 //! ④ 打印**真实构造出来的出站请求**（URL + R-6 头；`Authorization` 打码）；
-//! ⑤ **经真网关发一次流式对话**（渠道**临时打开** → 测完**恢复原状**）。
+//! ⑤ **经真网关发一次流式对话**（渠道**临时打开** → 测完**恢复原状**）；
+//! ⑤' **经真网关发一次非流式对话**（实测矩阵「非流式 chat」格）。
+//! ⑥ **`tool_calls` 实测**（实测矩阵第 8 列）——body 带 `tools`（OpenAI function schema）
+//!    → 判上游是否回 `choices[0].message.tool_calls`（**回空也是结论**，不重试不换模型不猜）。
+//! ⑦ **多轮上下文实测**（实测矩阵第 8 列）——`messages` 带**历史**（user → assistant → user）
+//!    → 判模型能否引用第一轮的内容（**能引用 = 通过**；答不出 = 未通过，如实记录）。
 //!
 //! **安全边界（AGENT.md §5.3）**：终端**不回显任何 token**——只打印模型目录、
 //! 出站头（Authorization 打码）与对话内容。
@@ -325,6 +330,156 @@ async fn run() -> i32 {
             return 1;
         }
     }
+
+    // ── ⑥ tool_calls 实测（实测矩阵第 8 列）──
+    //
+    // 判据：body 带 `tools`（OpenAI function schema）→ 上游回
+    // `choices[0].message.tool_calls`（数组，含 `function.name` + `function.arguments`）。
+    //
+    // **口径**：回空**也是结论**（说明该模型/上游当前不回工具调用），
+    // **不重试、不换模型、不猜** —— 记录真实形状即可。
+    println!("⑥ tool_calls 实测（body 带 tools）");
+    let tool_result = run_chat_with_body(&store, &session, &alias, |model| {
+        serde_json::json!({
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": "请调用 get_weather 工具查询北京的天气。"
+            }],
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "description": "查询指定城市的当前天气",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "city": {"type": "string", "description": "城市名"}
+                        },
+                        "required": ["city"]
+                    }
+                }
+            }],
+            "tool_choice": "auto",
+            "stream": false
+        })
+    })
+    .await;
+    match tool_result {
+        Ok((_frames, content, raw)) => {
+            println!("   请求已发出：tools（1 个 function）+ tool_choice=auto");
+            match serde_json::from_str::<serde_json::Value>(raw.trim()) {
+                Ok(value) => {
+                    let calls = value["choices"][0]["message"]["tool_calls"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    println!("   上游回 tool_calls 条数：{}", calls.len());
+                    for call in calls.iter().take(3) {
+                        let name = call["function"]["name"].as_str().unwrap_or("?");
+                        let args = call["function"]["arguments"]
+                            .as_str()
+                            .unwrap_or("<非字符串>")
+                            .to_string();
+                        println!("   - function.name={name}｜arguments={}", truncate(&args, 200));
+                    }
+                    if calls.is_empty() {
+                        // **没回 tool_calls 也是结论**——把真实回包形状记下来
+                        println!("   （未回 tool_calls；正文回话：{}）", truncate(content.trim(), 160));
+                        println!("   原始 message 片段：{}", truncate(
+                            value["choices"][0]["message"].to_string().as_str(), 300));
+                    } else {
+                        println!("   finish_reason={:?}",
+                            value["choices"][0]["finish_reason"]);
+                    }
+                }
+                Err(err) => {
+                    println!("   回包不是合法 JSON：{err}");
+                    println!("   原文片段：{}", truncate(raw.trim(), 300));
+                }
+            }
+        }
+        Err(err) => {
+            println!("⑥ tool_calls 实测：**失败**");
+            println!("   {err}");
+        }
+    }
+
+    // ── ⑦ 多轮上下文实测（实测矩阵第 8 列）──
+    //
+    // 判据：`messages` 带历史（user → assistant → user），第二轮问一个
+    // **只有看第一轮才能答**的问题 → 模型答出第一轮的关键词 = 通过。
+    //
+    // 用「暗号」做判据（比「它记得吗」这类主观问法更硬）：
+    // 第一轮让它记住一个自造词，第二轮问「那个词是什么」。
+    println!("⑦ 多轮上下文实测（messages 带历史）");
+    let marker = "紫罗兰七号";
+    let turn1 = run_chat_with_body(&store, &session, &alias, |model| {
+        serde_json::json!({
+            "model": model,
+            "messages": [{
+                "role": "user",
+                "content": format!("请记住这个词并原样复述，不要解释：{marker}")
+            }],
+            "stream": false
+        })
+    })
+    .await;
+    let mut history: Vec<serde_json::Value> = Vec::new();
+    match turn1 {
+        Ok((_frames, content, _raw)) => {
+            let turn1_text = content.trim().to_string();
+            println!("   第一轮回话：{}", truncate(&turn1_text, 160));
+            history.push(serde_json::json!({
+                "role": "user",
+                "content": format!("请记住这个词并原样复述，不要解释：{marker}")
+            }));
+            history.push(serde_json::json!({
+                "role": "assistant",
+                "content": turn1_text
+            }));
+        }
+        Err(err) => {
+            println!("⑦ 多轮上下文实测：**第一轮就失败**");
+            println!("   {err}");
+            println!("   （多轮判据无法进行）");
+        }
+    }
+    if !history.is_empty() {
+        history.push(serde_json::json!({
+            "role": "user",
+            "content": "我刚才让你记的那个词是什么？只回答那个词本身。"
+        }));
+        let turn2 = run_chat_with_body(&store, &session, &alias, |model| {
+            serde_json::json!({
+                "model": model,
+                "messages": history,
+                "stream": false
+            })
+        })
+        .await;
+        match turn2 {
+            Ok((_frames, content, _raw)) => {
+                let answer = content.trim().to_string();
+                let hit = answer.contains(marker);
+                println!("   第二轮回话：{}", truncate(&answer, 200));
+                println!(
+                    "   判据（能否引用第一轮的「{marker}」）：{}",
+                    if hit { "**通过**" } else { "**未通过**" }
+                );
+                if !hit {
+                    println!("   （模型没引用第一轮的词 → 多轮上下文**未通过**，如实记录）");
+                }
+            }
+            Err(err) => {
+                println!("⑦ 多轮上下文实测：**第二轮失败**");
+                println!("   {err}");
+            }
+        }
+    }
+
+    println!();
+    println!("⑥⑦ 结束——上述结果即 02 §10.1 第 8 列「tool_calls」「多轮上下文」两格的实测证据。");
     0
 }
 
@@ -363,6 +518,26 @@ async fn run_chat(
     alias: &str,
     stream: bool,
 ) -> Result<(usize, String, String), String> {
+    run_chat_with_body(store, session, alias, |model| {
+        serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "用一句话介绍你自己"}],
+            "stream": stream
+        })
+    })
+    .await
+}
+
+/// 经真网关发一次对话，**body 由调用方给**（供矩阵补格复用同一条链路）。
+///
+/// 只改 `model` + 注入 `stream_options` 是网关侧的事（R-1 / R-4），
+/// `tools` / 多轮 `messages` 都由本函数原样放进 body → **验证的是「改写器不破坏它们」**。
+async fn run_chat_with_body(
+    store: &Arc<Store>,
+    session: &CopilotSession,
+    alias: &str,
+    build: impl Fn(&str) -> serde_json::Value,
+) -> Result<(usize, String, String), String> {
     let router = AliasRouter::new(Arc::clone(store));
     let plan = router
         .resolve("t21-verify", alias)
@@ -381,12 +556,8 @@ async fn run_chat(
     .with_adapter_deps(AdapterDeps {
         copilot: session.clone(),
     });
-    let request = parse_chat_request(serde_json::json!({
-        "model": alias,
-        "messages": [{"role": "user", "content": "用一句话介绍你自己"}],
-        "stream": stream
-    }))
-    .map_err(|err| format!("构造请求失败：{err:?}"))?;
+    let request = parse_chat_request(build(alias))
+        .map_err(|err| format!("构造请求失败：{err:?}"))?;
     let response = forwarder
         .forward(&plan, &request, &HeaderMap::new(), None)
         .await
