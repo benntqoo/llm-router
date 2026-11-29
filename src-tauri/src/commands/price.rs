@@ -3,12 +3,25 @@
 //! 价目表是**用户可编辑**的：预填的国产牌价只是 2026-11-26 的快照，
 //! 厂商调价不会自动跟随——用户改一行，本地历史成本随之重算。
 
+use serde::Serialize;
 use tauri::State;
 
 use crate::store::price::{
     self, compute_cost_micros, lookup, upsert, BillableTokens, PriceEntry,
 };
 use crate::AppState;
+
+/// 试算结果：**成本 + 命中的那条价目**（02 §8.3.1 口径 2）。
+///
+/// `entry` 一起返回，UI 才能显示「我的模型名命中了**哪条** pattern」——
+/// 前端**不自己复刻** `matches_pattern`（那会造出第二份匹配真值）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PricePreview {
+    /// 成本（1e-6 元）。
+    pub cost_micros: i64,
+    /// 命中的价目行（`None` = 没命中 → 成本未知，不是 0）。
+    pub entry: PriceEntry,
+}
 
 /// 列出全部价目。
 #[tauri::command]
@@ -114,6 +127,8 @@ pub fn price_recompute_of(state: &AppState, provider: &str) -> Result<usize, Str
 }
 
 /// 试算一次成本换算（不落库；供 UI 预览用）。
+///
+/// 返回**成本 + 命中的那条价目**（02 §8.3.1）：`None` = 没命中价目 → **成本未知**，不是 0。
 #[tauri::command]
 pub fn price_preview(
     state: State<'_, AppState>,
@@ -123,7 +138,7 @@ pub fn price_preview(
     completion_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<PricePreview>, String> {
     price_preview_of(
         &state,
         &provider,
@@ -144,21 +159,22 @@ pub fn price_preview_of(
     completion_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
-) -> Result<Option<i64>, String> {
+) -> Result<Option<PricePreview>, String> {
     let hit = state
         .store
         .with_conn(|conn| lookup(conn, provider, model))
         .map_err(|e| e.to_string())?;
-    Ok(hit.map(|price| {
-        compute_cost_micros(
+    Ok(hit.map(|entry| PricePreview {
+        cost_micros: compute_cost_micros(
             BillableTokens {
                 prompt_tokens,
                 completion_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
             },
-            &price,
-        )
+            &entry,
+        ),
+        entry,
     }))
 }
 
@@ -325,7 +341,19 @@ mod tests {
         let (_dir, state) = app_state();
         insert_usage(&state.store, &usage_record(1_000_000, 0, 0)).expect("写用量失败");
         let preview = price_preview_of(&state, "deepseek", "deepseek-flash", 1_000_000, 0, 0, 0)
+            .expect("试算失败")
+            .expect("应命中价目");
+        assert_eq!(Some(preview.cost_micros), stored_cost(&state)[0]);
+        // 02 §8.3.1 口径 2：命中的那条 pattern 一起返回（前端不自己复刻匹配规则）
+        assert_eq!(preview.entry.provider, "deepseek");
+        assert_eq!(preview.entry.model_pattern, "deepseek-flash");
+    }
+
+    #[test]
+    fn preview_of_unknown_model_is_none() {
+        let (_dir, state) = app_state();
+        let preview = price_preview_of(&state, "deepseek", "没有牌价的模型", 1_000_000, 0, 0, 0)
             .expect("试算失败");
-        assert_eq!(preview, stored_cost(&state)[0]);
+        assert!(preview.is_none(), "没命中价目 → None（未知），不是 0");
     }
 }

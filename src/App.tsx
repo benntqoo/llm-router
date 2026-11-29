@@ -6,6 +6,7 @@ import CircuitPanel from "./CircuitPanel";
 import ClientKeyPanel from "./ClientKeyPanel";
 import CopilotPanel from "./copilot/CopilotPanel";
 import ModelsPanel from "./ModelsPanel";
+import PricePanel from "./price/PricePanel";
 import UsagePanel from "./usage/UsagePanel";
 import VaultPanel from "./VaultPanel";
 import {
@@ -32,6 +33,7 @@ const PANEL_COMPONENTS: Record<PanelId, ComponentType> = {
   vault: VaultPanel,
   clientKey: ClientKeyPanel,
   circuit: CircuitPanel,
+  price: PricePanel,
   usage: UsagePanel,
   checkin: CheckinPanel,
 };

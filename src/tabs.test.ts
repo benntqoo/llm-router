@@ -30,14 +30,14 @@ test("每个面板都归且只归一个组", () => {
       seen.add(panel);
     }
   }
-  // 8 个面板一个都不能漏
-  assert.equal(seen.size, 8);
+  // 9 个面板一个都不能漏（8 + T28 的「价目表」）
+  assert.equal(seen.size, 9);
 });
 
 test("分组内容符合功能域", () => {
   assert.deepEqual(tabById("access")?.panels, ["channel", "models", "copilot"]);
   assert.deepEqual(tabById("credentials")?.panels, ["vault", "clientKey"]);
-  assert.deepEqual(tabById("ops")?.panels, ["circuit", "usage"]);
+  assert.deepEqual(tabById("ops")?.panels, ["circuit", "price", "usage"]);
   assert.deepEqual(tabById("checkin")?.panels, ["checkin"]);
 });
 

@@ -930,10 +930,10 @@ pi 默认工具是 `read` / `bash` / `edit` / `write`；**流式**下的 `delta.
 |---|---|---|
 | **接入** | 渠道 · 模型目录 · Copilot 反代 | 「把渠道/上游接进来」 |
 | **凭证** | 加密保险库 · Client Key | 「保管密钥与本地口令」 |
-| **运维** | 熔断状态 · 用量统计 | 「运行期的健康与花费」 |
+| **运维** | 熔断状态 · **价目表** · 用量统计 | 「运行期的健康与花费」（**价目表 = 单价，用量统计 = 花费**） |
 | **签到与积分** | 签到面板（T15–T19） | 「自动签到与积分」 |
 
-**四条实现口径**：
+**五条实现口径**：
 
 1. **分组定义是纯数据**：放在 `src/tabs.ts`（`TABS: TabDef[]`，含 `id` / `label` / `hint` / 面板列表），
    **可单测**（`node --test`），不与 React 组件耦合。
@@ -941,6 +941,7 @@ pi 默认工具是 `read` / `bash` / `edit` / `write`；**流式**下的 `delta.
 3. **网关状态常驻顶栏**（运行状态点 + 监听地址 + `base_url`）——**切到任何 tab 都能一眼看到「网关在不在跑」**；
    「快速开始（从零接入三步）」移入**「接入」组首卡**（它讲的就是配渠道）；「当前范围」移到底部**折叠区**（历史说明，不是操作入口）。
 4. **选中项持久化**：`localStorage` 键 `llm-router.activeTab` → 重开应用回到原地；**未知值回落到默认 tab（接入）**。
+5. **面板归组与组内顺序**：**价目表**（T28）归「**运维**」组，组内顺序 **熔断状态 → 价目表 → 用量统计**——价目表是成本的上游（先看单价，再看花了多少；改完价顺势翻到用量面板看变化）。
 
 **边界**：不加路由库（单页 tab 用 `useState` 即可）；不引第三方依赖；**不改任何面板内部逻辑**（只改「谁被渲染」）。
 
@@ -1629,6 +1630,41 @@ cost_micros = round( ( 可计费输入   × input_per_1m
 - `minimax_intl`（国际站）按 **USD** 计价，本表以元计价、**不做汇率折算** → 预填**不覆盖**该 provider
   （`cost_micros` 保持 NULL），用户可自行填行。
 
+#### 8.3.1 价目表编辑 UI（T28）
+
+**问题**：价目表**是用户可编辑的**（厂商调价不会自动跟随），但 **v1 没有任何编辑入口**——
+后端 5 个 `price_*` IPC（T13 就在了）**前端一个都没调** → 用户改不了价，只能改库或重装。
+
+**面板**：归「**运维**」组（§6.7），组内顺序 **熔断状态 → 价目表 → 用量统计**。
+
+**四条实现口径**：
+
+1. **单位换算在前端做，且不丢精度** —— 后端存的是 **1e-6 元 / 1M tokens 的整数**（`13 元` = `13_000_000`）
+   → 前端用**定点字符串换算**（`"13.5"` → `13_500_000`、`"0.000001"` → `1`），**禁用浮点乘法**
+   （`13.5 × 1e6` 会漂）→ 换算写成纯函数，**可单测**。
+2. **「命中哪条 pattern」必须由后端给** —— **不在前端复刻 `matches_pattern`**（那会造出**第二份匹配真值**）
+   → `price_preview` 的返回从 `Option<i64>` 扩成 `Option<PricePreview>{ cost_micros, entry }`，
+   `entry` = 命中的那条价目（**含 `*` 通配的那条**）。该 IPC 在本卡之前**零前端消费者** → 改返回形状零破坏。
+3. **改价必须让用户看见影响面** —— `price_upsert` / `price_delete` 返回**重算的历史行数**
+   → UI 显示「已重算 **N** 行历史成本」，**不静默改完**；改价后该 provider 的历史 `cost_micros` 同步更新。
+4. **空值语义照搬既有口径** —— `0` = **该档不计费**（免费档）；**没命中价目 = 未知**，
+   UI 显示「未知」而**不是 ¥0**；**删价**后该 provider 的历史行成本变「未知」（NULL）。
+
+**边界**：**不改 schema、不加迁移**（复用 `price` 表三列）；不做多档定价（分段 / 峰谷 / priority——见本节已知限制）；
+不做缓存写入两档（账本 #25）；不做多币种 / 汇率；不做「自动跟随官方调价」；不做导入 / 导出。
+
+**IPC 调用约定（2026-11-29 真机实测钉死，新增 IPC 时按这两条分别核对）**：
+
+- **入参 = camelCase** —— `#[tauri::command]` 宏默认 `argument_case: Camel`，转换用 `heck` 的
+  `to_lower_camel_case()`（`tauri-macros` `src/command/wrapper.rs:501`）：
+  `model_pattern` → `modelPattern`、**`input_per_1m` → `inputPer1m`**（**不是** `inputPer1M`——
+  heck 以非字母数字切词，`1m` 是一段，数字开头 `capitalize` 不改变它）、`cache_read_per_1m` → `cacheReadPer1m`、
+  `prompt_tokens` → `promptTokens`、`cache_read_tokens` → `cacheReadTokens`、`cache_write_tokens` → `cacheWriteTokens`。
+- **返回体 = snake_case** —— 走 **serde** 默认，`PriceEntry` / `PricePreview` 都**没有** `rename_all`
+  → 前端读 `row.model_pattern` / `preview.cost_micros` / `preview.entry.model_pattern`（与 `src/usage/types.ts` 同一路子）。
+- **两条规则不一样**：入参走**宏**、返回走**serde** → **别拿返回体的写法去写入参**。
+- 证据：`docs/reviews/T28-price-table-ui.md` §3（源码实证 + 运行时正反证）。
+
 ### 8.4 聚合与图表口径（T14）
 
 **数据来源**：全部从 `usage_log` 派生——**流水是唯一真值**，不另设计数表（与 §8.2 的窗口计数同一口径）。
@@ -1885,3 +1921,4 @@ python scripts/security_check.py `
 | v0.38 | 2026-11-29 | **预设默认模型对齐官方当前目录（账本 #22，T27）**：① **§6.1.1 七个「未实测建议值」全部换新**——DeepSeek `deepseek-chat` → **`deepseek-flash`**（旧名 **2026-07-24 已停用**；2026-09-10 起官方只认 `deepseek-flash`）｜Kimi `moonshot-v1-8k` → **`kimi-k3.1-pro`**（旧名官方标「**已下线**」；在售仅 `kimi-k3.1-pro` / `-highspeed` / `kimi-k3`）｜GLM `glm-4-flash` → **`glm-5.3-flash`**（**`glm-5.4` 的模型 API 尚未开放**——官方概览页明写「模型 API 将在完成安全评估后开放」→ 只能取当前可用的普惠档）｜MiniMax 国际 / 国内 `abab6.5s-chat` → **`MiniMax-M3.1-Flash`**（官方 Model List 在售 LLM 只有 `MiniMax-M3.1-Flash` 与 `MiniMax-M3`）｜百炼 `qwen-plus` → **`qwen3.7-plus`**（官方「选择模型」页主推三档 `qwen4-max` / `qwen3.7-plus` / `qwen3.8-flash`，`qwen-plus` 已不在推荐；上一代是均衡档 → **同档**取 `qwen3.7-plus`）｜硅基流动 `deepseek-ai/DeepSeek-V3` → **`deepseek-ai/DeepSeek-V4.1-Flash`**（V3 **2025-10-09 已下线**）；② **§6.1.1 新增「选取口径」段**（本次定，后续沿用）——取官方**当前在售且被官方文档主推**的对话模型；上一代有明确对位档位则取**同档**（不擅自升旗舰），无对位则取官方主推主力；三条硬约束 = **在售 / 主推 / 能查到预填牌价**；③ **牌价联动（§8.3 同步）**——新增 `dashscope/qwen3.7-plus` 行（输入 2 / 输出 8 / 缓存命中 0.4 元每百万 tokens，**取主列表价不取限时 8 折**）；**修正** `glm` 的 `glm-5.3-flash-x` → **`glm-5.3-flashx`**（官方 Model Code 精确拼写，pattern 不含 `*` 即精确匹配 → 旧拼写**永不命中**）；④ **新增迁移 v9 `reseed_default_prices`**——预填牌价**改常量只对新建库生效**（v8 只在首次建库跑一次）→ 已有库靠 v9 补播（`INSERT OR IGNORE` 重播全表 + 清掉已失效的 `glm-5.3-flash-x` 行；**不覆盖用户改过的价**）；⑤ **定性不变**——仍是「**未实测建议值**」，不因取值来自官方文档就升级成实测结论；**不擅自给预设打 `stable` / `partial` 标**（属 #13 范围）；留档 `docs/reviews/2026-11-29-preset-default-models.md` |
 | v0.39 | 2026-11-29 | **Kimi K3.1 Pro 官方牌价复核（账本 #23，零产品代码改动）**：① **§8.3 牌价来源表 `kimi` 行换入口**——原行指向 `platform.kimi.com/docs/pricing/chat`，但**该页价格表是客户端渲染、抓不到**（`<table>` 在、`<td>` 数为 0）→ 改为**可实抓**的 **`www.kimi.com/resources/kimi-k3-1-pro-pricing`**（Kimi 官网定价说明页，内嵌静态价表）+ 交叉验证 `help.aliyun.com/zh/model-studio/kimi-k3-1-pro`（百炼上架同模型，CNY 静态表），备注写明「2026-11-29 复核：`kimi-k3.1-pro` = 13 / 68 / 1.3 元每百万 tokens，**与预填行一致、未改**」；② **§8.3 已知限制新增一条**——Kimi K3 系列官方把「**缓存写入**」按 TTL 分两档单列计费（`5m` = 输入价、`1h` = **2× 输入价**），本价目表**只有三档** → 缓存写入按输入价计；**官方默认 TTL 是 `5m`** → 该情形金额正确；**客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 透传、不拦）时，缓存写入那一段成本低估约一半** → 修法涉及价目表加第四档 + usage 采集加字段 = **schema / 口径变更 → 不自行裁决**，记为账本 **#24**；③ **预填值与三个官方一手来源逐项一致**（厂商官网定价页 / 百炼官方文档站 / 厂商新闻稿）→ **价目表零改动、零 schema 改动、零迁移**；留档 `docs/reviews/2026-11-29-kimi-price-verify.md` |
 | v0.40 | 2026-11-29 | **Kimi 缓存写入计价缺口的「声明式」口径（账本 #24）**：① **§8.3 已知限制写全** —— Kimi K3 的缓存写入官方按 TTL 分两档（`5m` = 输入价、`1h` = **2× 输入价**），本表只有三档 → 缓存写入按输入价计；**默认情形准确**（官方默认 TTL = `5m`）；**触发条件** = 客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 透传、不拦）→ 该段成本**低估约一半**；**只影响成本显示**、不影响功能；**预算告警会偏晚**（低估 → 不误报，但可能漏报超预算）；② **采集缺口一并记录** —— 网关只认 Anthropic 的 `cache_creation_input_tokens`，Kimi 的 `usage.prompt_tokens_details.cache_write_tokens` 采不到；③ **精确修（方案 A）备齐但不排期** —— 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` 备齐了事实基线、**三个关键设计陷阱**（只补解析会**双计**、因为 Kimi 的 `prompt_tokens` 含缓存读写而现有公式只扣缓存命中；历史行迁移语义：老行归 5m 档才能保持迁移前后成本不变；TTL 档来源优先级：上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 权威、入站 `prompt_cache_options.ttl` 兜底）、影响面与验收判据；头头 2026-11-29 **预先裁决**：将来若触发，价目表按「**通用两档写价**」表达（加 `cache_write_5m` / `cache_write_1h` 两列），不做 Kimi 专用最小改动；④ **本轮零产品代码改动、零 schema 改动、零迁移**；裁决与处置见提案 §8 与 `HANDOFF.md` §8 #24 / #25 |
+| v0.41 | 2026-11-29 | **T28 价目表编辑 UI 落地（账本 #17）**：① **§8.3.1 新增「价目表编辑 UI」节**（四条实现口径：定点字符串换算不丢精度 / 命中哪条 pattern 由后端给 / 改价必须回执「已重算 N 行」/ 空值语义照搬「0 = 不计费、没命中 = 未知」）+ **§6.7 运维组加「价目表」**（组内顺序 熔断 → 价目表 → 用量，价目表是成本的上游）；② **新增「IPC 调用约定」段（实测钉死，新增 IPC 按此核对）** —— **入参 = camelCase**（`#[tauri::command]` 宏默认 `argument_case: Camel`，用 `heck` 的 `to_lower_camel_case()` 转换；**`input_per_1m` → `inputPer1m`，不是 `inputPer1M`**——heck 以非字母数字切词，`1m` 是一段、数字开头 `capitalize` 不变）、**返回体 = snake_case**（serde 默认，`PriceEntry` / `PricePreview` 无 `rename_all`）→ **两条规则不一样，别拿返回体的写法去写入参**；证据 = 编译 `heck` 0.5.0 真实源码的源码实证 + 真机运行时正反证（camelCase 成功 / snake_case 被拒：`missing required key promptTokens`）；③ **后端只扩 `price_preview` 的返回形状** —— `Option<i64>` → `Option<PricePreview>{ cost_micros, entry }`（带上命中的那条价目 → 前端**不自己复刻** `matches_pattern`，不造第二份匹配真值）；**其余 4 个 `price_*` IPC 不动、不改 schema、不加迁移**；④ **前端新增 `src/price/`**（`types.ts` / `format.ts` 纯函数 / `PricePanel.tsx` / `price.test.ts`）+ 挂进「运维」组；⑤ **真机验收 10 条判据全绿**（本机鼠标被屏蔽 → 走 **WebView2 CDP** 精确驱动真实 UI，证据见留档）；**改价 → 历史成本重算 → 用量统计面板跟上**整条链路实测通过（延迟 1757 ms，因该面板每 5 s 轮询刷新）；⑥ **副作用零** —— 验收用的一次性探针行全部删除，库与 UI 回到操作前状态（`price` 48 行、成本全 NULL）；留档 `docs/reviews/T28-price-table-ui.md` |

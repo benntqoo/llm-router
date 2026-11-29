@@ -365,7 +365,8 @@ code {
 }
 
 /* 聚合表 / 最近请求表 */
-.usage-table {
+.usage-table,
+.price-table {
   width: 100%;
   border-collapse: collapse;
   margin: 8px 0 4px;
@@ -373,24 +374,29 @@ code {
 }
 
 .usage-table th,
-.usage-table td {
+.usage-table td,
+.price-table th,
+.price-table td {
   border-bottom: 1px solid #2c303a;
   padding: 6px 8px;
   text-align: left;
   white-space: nowrap;
 }
 
-.usage-table th {
+.usage-table th,
+.price-table th {
   color: #9aa0a6;
   font-weight: 600;
   font-size: 12px;
 }
 
-.usage-table td {
+.usage-table td,
+.price-table td {
   color: #e8eaed;
 }
 
-.usage-table tbody tr:hover td {
+.usage-table tbody tr:hover td,
+.price-table tbody tr:hover td {
   background: #191c23;
 }
 

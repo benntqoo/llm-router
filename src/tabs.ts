@@ -19,6 +19,7 @@ export type PanelId =
   | "vault"
   | "clientKey"
   | "circuit"
+  | "price"
   | "usage"
   | "checkin";
 
@@ -50,8 +51,8 @@ export const TABS: TabDef[] = [
   {
     id: "ops",
     label: "运维",
-    hint: "熔断状态 · 用量统计",
-    panels: ["circuit", "usage"],
+    hint: "熔断状态 · 价目表 · 用量统计",
+    panels: ["circuit", "price", "usage"],
   },
   {
     id: "checkin",
