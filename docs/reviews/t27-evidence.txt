@@ -1,0 +1,66 @@
+
+===== 请求 ①：ttl=5m（唯一前缀 → 应产生 5m 档缓存写入） =====
+-- 响应头（全部）--
+  x-routed-via: Kimi %E5%AE%98%E6%96%B9%EF%BC%88#27 %E9%AA%8C%E8%AF%81%E4%B8%B4%E6%97%B6%EF%BC%89/kimi-k3.1-pro
+  date: Mon, 30 Nov 2026 13:48:59 GMT
+  content-type: application/json; charset=utf-8
+  set-cookie: aliyungf_tc=d4587c08557313564a29014523b9c0b8b985fd4518888731d034318869242d7c; Path=/; HttpOnly
+  vary: Origin
+  x-internal-adhoc-canary: 256196277
+  msh-gid: free
+  msh-org-id: org-04788da428e84a9384c1dcdfec06f5ab
+  msh-project-id: proj-90f5b3a2b8994ed984da6ae2d4a9ae33
+  msh-request-id: c69ec182-ecc4-11f1-b1c8-72bc8a8255b6
+  msh-trace-mode: on
+  msh-uid: dc6nmle1bb2vl9p3uasg
+  msh-usage-cache-write-tokens-1h: 0
+  msh-usage-cache-write-tokens-5m: 768
+  strict-transport-security: max-age=31536000; includeSubDomains
+  content-length: 1748
+  connection: close
+-- 命中的写价相关头 --
+   {'msh-gid': 'free', 'msh-org-id': 'org-04788da428e84a9384c1dcdfec06f5ab', 'msh-project-id': 'proj-90f5b3a2b8994ed984da6ae2d4a9ae33', 'msh-request-id': 'c69ec182-ecc4-11f1-b1c8-72bc8a8255b6', 'msh-trace-mode': 'on', 'msh-uid': 'dc6nmle1bb2vl9p3uasg', 'msh-usage-cache-write-tokens-1h': '0', 'msh-usage-cache-write-tokens-5m': '768'}
+-- usage --
+   {"prompt_tokens": 834, "completion_tokens": 332, "total_tokens": 1166, "completion_tokens_details": {"reasoning_tokens": 296}, "prompt_tokens_details": {"cache_write_tokens": 768}}
+
+===== 请求 ②：ttl=1h（另一段唯一前缀 → 应产生 1h 档缓存写入） =====
+-- 响应头（全部）--
+  x-routed-via: Kimi %E5%AE%98%E6%96%B9%EF%BC%88#27 %E9%AA%8C%E8%AF%81%E4%B8%B4%E6%97%B6%EF%BC%89/kimi-k3.1-pro
+  date: Mon, 30 Nov 2026 13:49:14 GMT
+  content-type: application/json; charset=utf-8
+  set-cookie: aliyungf_tc=45048dbadd3b16026f1d752a13194feffb595e30137f4834150bab6ab9560b61; Path=/; HttpOnly
+  vary: Origin
+  x-internal-adhoc-canary: 256196277
+  msh-gid: free
+  msh-org-id: org-04788da428e84a9384c1dcdfec06f5ab
+  msh-project-id: proj-90f5b3a2b8994ed984da6ae2d4a9ae33
+  msh-request-id: cb7f2ae1-ecc4-11f1-86dd-6a7f73ab843a
+  msh-trace-mode: on
+  msh-uid: dc6nmle1bb2vl9p3uasg
+  msh-usage-cache-write-tokens-1h: 768
+  msh-usage-cache-write-tokens-5m: 0
+  strict-transport-security: max-age=31536000; includeSubDomains
+  content-length: 3512
+  connection: close
+-- 命中的写价相关头 --
+   {'msh-gid': 'free', 'msh-org-id': 'org-04788da428e84a9384c1dcdfec06f5ab', 'msh-project-id': 'proj-90f5b3a2b8994ed984da6ae2d4a9ae33', 'msh-request-id': 'cb7f2ae1-ecc4-11f1-86dd-6a7f73ab843a', 'msh-trace-mode': 'on', 'msh-uid': 'dc6nmle1bb2vl9p3uasg', 'msh-usage-cache-write-tokens-1h': '768', 'msh-usage-cache-write-tokens-5m': '0'}
+-- usage --
+   {"prompt_tokens": 830, "completion_tokens": 714, "total_tokens": 1544, "completion_tokens_details": {"reasoning_tokens": 660}, "prompt_tokens_details": {"cache_write_tokens": 768}}
+
+===== usage_log 最近 4 行（只读） =====
+   {'id': 23, 'ts': 1796046554, 'channel_id': 'ch_ef944b3db5b157d71a9f05c68fd9a48e', 'model_alias': 'kimi-k3.1-pro', 'upstream_model': 'kimi-k3.1-pro', 'status': 'success', 'error_kind': None, 'prompt_tokens': 830, 'completion_tokens': 714, 'cache_read_tokens': 0, 'cache_write_tokens': 768, 'cache_write_5m_tokens': 0, 'cache_write_1h_tokens': 768, 'cache_write_in_prompt': 1, 'estimated': 0, 'cost_micros': 69326}
+   {'id': 22, 'ts': 1796046539, 'channel_id': 'ch_ef944b3db5b157d71a9f05c68fd9a48e', 'model_alias': 'kimi-k3.1-pro', 'upstream_model': 'kimi-k3.1-pro', 'status': 'success', 'error_kind': None, 'prompt_tokens': 834, 'completion_tokens': 332, 'cache_read_tokens': 0, 'cache_write_tokens': 768, 'cache_write_5m_tokens': 768, 'cache_write_1h_tokens': 0, 'cache_write_in_prompt': 1, 'estimated': 0, 'cost_micros': 33418}
+   {'id': 21, 'ts': 1796046420, 'channel_id': 'ch_ef944b3db5b157d71a9f05c68fd9a48e', 'model_alias': 'kimi-k3.1-pro', 'upstream_model': 'kimi-k3.1-pro', 'status': 'success', 'error_kind': None, 'prompt_tokens': 833, 'completion_tokens': 420, 'cache_read_tokens': 0, 'cache_write_tokens': 768, 'cache_write_5m_tokens': 768, 'cache_write_1h_tokens': 0, 'cache_write_in_prompt': 1, 'estimated': 0, 'cost_micros': 39389}
+   {'id': 20, 'ts': 1796046278, 'channel_id': 'ch_ef944b3db5b157d71a9f05c68fd9a48e', 'model_alias': 'kimi-k3.1-pro', 'upstream_model': 'kimi-k3.1-pro', 'status': 'success', 'error_kind': None, 'prompt_tokens': 834, 'completion_tokens': 266, 'cache_read_tokens': 0, 'cache_write_tokens': 768, 'cache_write_5m_tokens': 0, 'cache_write_1h_tokens': 768, 'cache_write_in_prompt': 1, 'estimated': 0, 'cost_micros': 38914}
+
+===== price 表 kimi 行（核对计价档） =====
+   ('kimi', 'kimi-k2.5', 4000000, 21000000, 700000, None, None)
+   ('kimi', 'kimi-k2.6', 6500000, 27000000, 1100000, None, None)
+   ('kimi', 'kimi-k2.7-code', 6500000, 27000000, 1300000, None, None)
+   ('kimi', 'kimi-k3', 20000000, 100000000, 2000000, 20000000, 40000000)
+   ('kimi', 'kimi-k3.1-pro', 13000000, 68000000, 1300000, 13000000, 26000000)
+   ('kimi', 'kimi-k3.1-pro-highspeed', 26000000, 136000000, 1300000, 26000000, 52000000)
+
+===== 汇总 =====
+  请求① usage: {"prompt_tokens": 834, "completion_tokens": 332, "total_tokens": 1166, "completion_tokens_details": {"reasoning_tokens": 296}, "prompt_tokens_details": {"cache_write_tokens": 768}}
+  请求② usage: {"prompt_tokens": 830, "completion_tokens": 714, "total_tokens": 1544, "completion_tokens_details": {"reasoning_tokens": 660}, "prompt_tokens_details": {"cache_write_tokens": 768}}

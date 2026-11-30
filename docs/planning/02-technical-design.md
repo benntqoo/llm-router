@@ -1709,8 +1709,10 @@ cost_micros = round( ( 可计费输入     × input_per_1m
 
 **TTL 档来源优先级**（三选一，逐级回退）：
 
-1. **上游响应头** `Msh-Usage-Cache-Write-Tokens-5m` / `Msh-Usage-Cache-Write-Tokens-1h`
+1. **上游响应头** `msh-usage-cache-write-tokens-5m` / `msh-usage-cache-write-tokens-1h`
    ——**权威**（直接给出本次各档写入的 token 数；响应头在网关里已可得）；
+   ⚠ **头名一律用小写查**（`http::HeaderMap` 内部小写存储；真实上游回的就是全小写）——
+   写成大写会**静默取不到** → 金额仍对（回退路径正确）但**失去「响应头优先」的权威性**；
 2. **入站声明** `prompt_cache_options.ttl`（客户端声明，R-8 原样透传；官方只支持 `5m` / `1h`）；
 3. 两者都缺 → **按 `5m`**（官方默认 TTL）。
 
@@ -1726,6 +1728,24 @@ cost_micros = round( ( 可计费输入     × input_per_1m
 
 **边界**：只支持 `5m` / `1h` **两档**（厂商再加档就表达不了，同族限制）；
 预填只覆盖 **Kimi** 三行（有官方写价），其余厂商两列留 `NULL` → 行为与今天一致。
+
+**真实上游已实证（2026-11-30，账本 #27）**：Kimi 官方国内站 `api.moonshot.cn` +
+模型 `kimi-k3.1-pro` + 真网关，逐笔对账（留档 `docs/reviews/T27-kimi-real-upstream.md`）：
+
+- ✅ **写价响应头真实存在**，头名**全小写**：`msh-usage-cache-write-tokens-5m: 768` /
+  `msh-usage-cache-write-tokens-1h: 0`（1h 档请求则相反，`-1h: 768` / `-5m: 0`）；
+- ✅ `usage.prompt_tokens_details.cache_write_tokens` **字段名与官方文档一字不差**，值与响应头**逐笔一致**；
+- ✅ 客户端显式传 `prompt_cache_options.ttl="1h"` → **真产生 1h 档写入**，
+  落库 `cache_write_1h_tokens=768`、`cache_write_in_prompt=1`，成本按 **26 元/百万**（2× 输入价）计
+  （若错落 5m 档会少 9 984 micros = 768×13）→ **分档计价在真实上游上成立**；
+- ✅ **写入扣减防双计**成立：可计费输入 = `prompt_tokens − 缓存命中 − 已含在 prompt 里的写入`，
+  五条真实请求的 `cost_micros` 与**独立手算逐笔一致**；
+- ℹ️ 上游还有第三个缓存头 `msh-context-cache-token-saved`（**命中**侧，值 = 缓存命中 token）
+  —— **不采集**（与 `usage.prompt_tokens_details.cached_tokens` 冗余，不影响成本）；
+- ℹ️ 免费组（`msh-gid: free`）有速率限制：连续两次请求会 429（冷却 60 s）→
+  网关分类 `rate_limit_error` + 落一行 token 全 0 的 error 行（既有口径，未改）；
+- ℹ️ **验 1h 档必须用不同前缀** —— 同一内容第二次请求会命中还没过期的 5m 缓存 →
+  `cache_write=0`、两档都 0（看着像「1h 没生效」，其实是「压根没写入」）。
 
 ### 8.4 聚合与图表口径（T14）
 
@@ -1985,3 +2005,5 @@ python scripts/security_check.py `
 | v0.40 | 2026-11-29 | **Kimi 缓存写入计价缺口的「声明式」口径（账本 #24）**：① **§8.3 已知限制写全** —— Kimi K3 的缓存写入官方按 TTL 分两档（`5m` = 输入价、`1h` = **2× 输入价**），本表只有三档 → 缓存写入按输入价计；**默认情形准确**（官方默认 TTL = `5m`）；**触发条件** = 客户端显式传 `prompt_cache_options.ttl="1h"`（R-8 透传、不拦）→ 该段成本**低估约一半**；**只影响成本显示**、不影响功能；**预算告警会偏晚**（低估 → 不误报，但可能漏报超预算）；② **采集缺口一并记录** —— 网关只认 Anthropic 的 `cache_creation_input_tokens`，Kimi 的 `usage.prompt_tokens_details.cache_write_tokens` 采不到；③ **精确修（方案 A）备齐但不排期** —— 提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` 备齐了事实基线、**三个关键设计陷阱**（只补解析会**双计**、因为 Kimi 的 `prompt_tokens` 含缓存读写而现有公式只扣缓存命中；历史行迁移语义：老行归 5m 档才能保持迁移前后成本不变；TTL 档来源优先级：上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 权威、入站 `prompt_cache_options.ttl` 兜底）、影响面与验收判据；头头 2026-11-29 **预先裁决**：将来若触发，价目表按「**通用两档写价**」表达（加 `cache_write_5m` / `cache_write_1h` 两列），不做 Kimi 专用最小改动；④ **本轮零产品代码改动、零 schema 改动、零迁移**；裁决与处置见提案 §8 与 `HANDOFF.md` §8 #24 / #25 |
 | v0.41 | 2026-11-29 | **T28 价目表编辑 UI 落地（账本 #17）**：① **§8.3.1 新增「价目表编辑 UI」节**（四条实现口径：定点字符串换算不丢精度 / 命中哪条 pattern 由后端给 / 改价必须回执「已重算 N 行」/ 空值语义照搬「0 = 不计费、没命中 = 未知」）+ **§6.7 运维组加「价目表」**（组内顺序 熔断 → 价目表 → 用量，价目表是成本的上游）；② **新增「IPC 调用约定」段（实测钉死，新增 IPC 按此核对）** —— **入参 = camelCase**（`#[tauri::command]` 宏默认 `argument_case: Camel`，用 `heck` 的 `to_lower_camel_case()` 转换；**`input_per_1m` → `inputPer1m`，不是 `inputPer1M`**——heck 以非字母数字切词，`1m` 是一段、数字开头 `capitalize` 不变）、**返回体 = snake_case**（serde 默认，`PriceEntry` / `PricePreview` 无 `rename_all`）→ **两条规则不一样，别拿返回体的写法去写入参**；证据 = 编译 `heck` 0.5.0 真实源码的源码实证 + 真机运行时正反证（camelCase 成功 / snake_case 被拒：`missing required key promptTokens`）；③ **后端只扩 `price_preview` 的返回形状** —— `Option<i64>` → `Option<PricePreview>{ cost_micros, entry }`（带上命中的那条价目 → 前端**不自己复刻** `matches_pattern`，不造第二份匹配真值）；**其余 4 个 `price_*` IPC 不动、不改 schema、不加迁移**；④ **前端新增 `src/price/`**（`types.ts` / `format.ts` 纯函数 / `PricePanel.tsx` / `price.test.ts`）+ 挂进「运维」组；⑤ **真机验收 10 条判据全绿**（本机鼠标被屏蔽 → 走 **WebView2 CDP** 精确驱动真实 UI，证据见留档）；**改价 → 历史成本重算 → 用量统计面板跟上**整条链路实测通过（延迟 1757 ms，因该面板每 5 s 轮询刷新）；⑥ **副作用零** —— 验收用的一次性探针行全部删除，库与 UI 回到操作前状态（`price` 48 行、成本全 NULL）；留档 `docs/reviews/T28-price-table-ui.md` |
 | v0.42 | 2026-11-29 | **T29 缓存写入分档计价（通用两档写价；账本 #25）**：① **新增 §8.3.2「缓存写入分档计价」** —— Kimi K3 官方把缓存写入按 TTL 分两档单列计费（`5m` = 输入价、`1h` = **2× 输入价**），价目表加 `cache_write_5m_per_1m` / `cache_write_1h_per_1m` **两列**（**通用两档，不绑死 Kimi**）；② **两列的空值语义与既有三列不同** —— **`NULL` = 未配置 → 该档按输入价计**（沿用旧口径、**保证迁移前后历史成本不变**）、**`0` = 显式免费**、`> 0` = 该档单价（既有三列仍是 `NULL ≡ 0 = 不计费`）—— 若把 `NULL` 当 0，**没配写档的厂商缓存写入会变成免费**（成本被低估）且迁移会改掉历史数字；③ **换算公式改写** —— 可计费输入要**扣掉写入**（`prompt_tokens - cache_read - (写入是否已含在 prompt_tokens ? 写入总数 : 0)`），否则写入 token 被算两次；**「是否已含」按来源字段判定、不做 provider 特判**（OpenAI/Kimi 风格的 `prompt_tokens_details.cache_write_tokens` → 已含 → 扣；Anthropic 风格的 `cache_creation_input_tokens` → 不含 → 不扣），用显式标记 `cache_write_in_prompt` 承载（**v2 接 Anthropic 时不必重写公式**）；④ **TTL 档来源优先级** —— **上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 优先** → **入站 `prompt_cache_options.ttl` 兜底** → 都缺按 **`5m`**（官方默认）；两档之和恒等于写入总数；⑤ **历史行迁移语义** —— 老行只有一个写入总数、无 TTL 拆分 → **一律归 `5m` 档**（写入价 = 输入价 = 老口径）→ **迁移前后 `cost_micros` 逐行不变**，历史行不重算、账目连续；⑥ **采集缺口一并补上** —— 网关原先只认 Anthropic 的 `cache_creation_input_tokens`（Kimi 的字段采不到），T29 起**同时**解析 OpenAI/Kimi 风格字段；⑦ **迁移 v10** —— `price` 加两列 + `usage_log` 加三列（`cache_write_5m_tokens` / `cache_write_1h_tokens` / `cache_write_in_prompt`）+ 老行归 5m + 补播 Kimi 三行写价（**不覆盖用户改过的价**）；⑧ **前端同步** —— T28 的价目表面板加两列（可填可存、存后回执「已重算 N 行历史成本」）；**方案来自头头预先裁决**（提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` §8 Q2「通用两档写价」，**不重复裁决**） |
+
+| v0.43 | 2026-11-30 | **真实 Kimi 上游实证（账本 #27；T29 采集链路在真上游上验证）**：Kimi 官方国内站 `api.moonshot.cn` + 模型 `kimi-k3.1-pro` + **真网关**，五条真实请求逐笔对账（留档 `docs/reviews/T27-kimi-real-upstream.md`）：① **写价响应头真实存在、头名全小写** —— `msh-usage-cache-write-tokens-5m: 768` / `msh-usage-cache-write-tokens-1h: 0`（1h 档请求则相反）→ §8.3.2 补一句「**头名一律用小写查**」（`http::HeaderMap` 内部小写存储；写成大写会**静默取不到** → 金额仍对但失去「响应头优先」的权威性）；② `usage.prompt_tokens_details.cache_write_tokens` **字段名与官方文档一字不差**，值与响应头**逐笔一致**；③ **客户端显式传 `prompt_cache_options.ttl="1h"` 真产生 1h 档写入** —— 落库 `cache_write_1h_tokens=768` / `cache_write_in_prompt=1`，成本按 **26 元/百万**（2× 输入价）计 = 38 914 micros，**与独立手算逐笔一致**（若错落 5m 档会少 9 984 = 768×13）→ **分档计价在真实上游上成立**；④ **写入扣减防双计成立** —— 可计费输入 = `prompt_tokens − 缓存命中 − 已含在 prompt 里的写入`，五条真实请求的 `cost_micros` 全部手算一致；⑤ 记「上游还有第三个缓存头 `msh-context-cache-token-saved`（命中侧）→ **不采集**（与 `usage.prompt_tokens_details.cached_tokens` 冗余，不影响成本）」；⑥ 记「免费组 `msh-gid: free` 有速率限制：连续两次请求会 429（冷却 60 s）→ 网关分类 `rate_limit_error` + 落一行 token 全 0 的 error 行（既有口径，未改）」；⑦ 记「**验 1h 档必须用不同前缀** —— 同一内容第二次请求会命中还没过期的 5m 缓存 → `cache_write=0`、两档都 0（看着像『1h 没生效』，其实是『压根没写入』）」；⑧ **本轮零产品代码改动**（只改文档口径）—— T29 的实现无需返工；留档 `docs/reviews/T27-kimi-real-upstream.md` |
