@@ -31,3 +31,6 @@ Thumbs.db
 
 # ── agent 工作日志（HANDOFF §3：本地留存，不入库）──
 .workbuddy/
+
+# ── memory-loop 记忆候选收件箱（公开仓库不入库；蒸馏后的 MEMORY.md 才入库）──
+.agents/memory/inbox/

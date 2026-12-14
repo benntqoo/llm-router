@@ -74,6 +74,16 @@ node .minimax/skills/tauri-cdp-ui-acceptance/cdp_ui.mjs `
 | `write-create` / `write-edit` / `write-preview` / `write-delete` | **T29**：缓存写入分档价的新增 / 改价 / TTL 档试算 / 删除 |
 | `shot` / `shot:kimi` / `shot:deepseek` / `shot:preview` | **T29**：截图用（可带 provider 过滤；`:preview` 会跑一次试算并滚到试算区） |
 
+`cdp_checkin_panel.js` = **签到站点面板**（T17，2026-12-14「去掉系统兜底」那轮新增）的页面脚本，
+同样是一个 `async (phase) => {...}` 箭头函数**表达式**：
+
+| phase | 作用 |
+|---|---|
+| `open` | 切到「签到与积分」组 → 读「站点调度」表的行（站点名 / cron / 启用状态）+ **查 UI 里有没有残留的某个功能**（`syncButtonExists` / `bodyHasSystemFallbackText`） |
+| `save` | 把某行 cron **原样回写** → 点真「保存」→ 读 `p.ok` / `p.error` 回执（**不改用户已有配置**） |
+| `shot` | 滚到「站点调度」表并**横向滚到底**（表格比视口宽，cron 列在右侧）→ 截图 |
+| `ipc-gone` | 直接 `__TAURI_INTERNALS__.invoke("<已删的 IPC>")` → 期望报错 `Command ... not found`（**证明 IPC 已从 Tauri 注册表移除**） |
+
 **坑（补充）**：
 
 - **表格列数变了 → `td` 索引跟着变** —— T29 把价目表从 5 列加到 7 列（多了「缓存写入 5m / 1h」两列，
@@ -84,6 +94,9 @@ node .minimax/skills/tauri-cdp-ui-acceptance/cdp_ui.mjs `
 - **验收后必须把 provider 过滤器复位** —— `shot:deepseek` 之后表格只显示 deepseek 行 →
   找不到别家行（`write-delete` 会报 `rowFound: false`）。先跑一次 `shot`（不带后缀）复位。
 - **改了 CSS 后要等 HMR**（`Start-Sleep 3~4` 秒）再截图，否则截到的是旧样式。
+- **WebView 视口比表格窄 → 横向溢出** —— 「站点调度」表 5 列，cron 列在右侧，默认视口只看得见
+  「站点 / 登录态」→ 截图前 `window.scrollTo(document.body.scrollWidth, window.scrollY)` 滚到底，
+  才能截到 cron 列与「操作」列。
 
 留档见 `docs/reviews/T28-price-table-ui.md` §1 / §4 与 `docs/reviews/T29-cache-write-tiered-pricing.md` §1 / §5。
 
