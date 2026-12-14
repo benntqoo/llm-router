@@ -196,7 +196,6 @@ pub fn run() {
             commands::checkin::checkin_set_schedule,
             commands::checkin::checkin_run_now,
             commands::checkin::checkin_results,
-            commands::checkin::checkin_system_sync,
             commands::checkin::checkin_builtin_sites,
             commands::checkin::checkin_add_builtin_site,
             commands::checkin::checkin_set_credential,

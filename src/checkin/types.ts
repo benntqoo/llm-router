@@ -73,14 +73,6 @@ export type SiteSummary = {
   lastAttemptAt: number | null;
   /** 最近一次尝试是否成功。 */
   lastOk: boolean | null;
-  /** 系统兜底任务名（Windows 计划任务 / macOS launchd）。 */
-  systemTask: string | null;
-  /** 系统兜底任务是否已注册。 */
-  systemTaskRegistered: boolean;
-  /** 系统兜底任务的频率描述。 */
-  systemTaskFrequency: string | null;
-  /** 系统兜底同步时的错误（注册失败等）。 */
-  systemTaskError: string | null;
   /** 内置插件的登录态是否已填（HAR 模板恒为 `false`）。 */
   credentialReady: boolean;
   /** 内置插件是否需要浏览器辅轨。 */
@@ -227,18 +219,6 @@ export type ResultView = {
   ok: boolean;
   rewardJson: string | null;
   message: string | null;
-};
-
-/** 系统兜底同步的摘要。 */
-export type SystemSyncSummary = {
-  /** 已注册的任务名。 */
-  registered: string[];
-  /** 已注销的任务名。 */
-  unregistered: string[];
-  /** 出错的站点（站点名 + 原因）。 */
-  errors: string[];
-  /** 当前平台是否支持系统兜底。 */
-  supported: boolean;
 };
 
 /** 渠道摘要（只取向导要用的字段）。 */

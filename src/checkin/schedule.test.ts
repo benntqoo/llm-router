@@ -4,7 +4,6 @@ import test from "node:test";
 import {
   cronFields,
   describeCron,
-  describeSystemTask,
   expandWeekdays,
   formatClock,
   formatRelative,
@@ -113,10 +112,4 @@ test("相对时间：过去 / 将来 / 刚刚", () => {
   assert.equal(formatRelative(now - 7200, now), "2 小时前");
   assert.equal(formatRelative(now + 7200, now), "2 小时后");
   assert.equal(formatRelative(now - 86400 * 3, now), "3 天前");
-});
-
-test("系统兜底说明", () => {
-  assert.equal(describeSystemTask(false, null), "系统兜底：未注册");
-  assert.equal(describeSystemTask(true, null), "系统兜底：已注册");
-  assert.equal(describeSystemTask(true, "每天 09:00"), "系统兜底：已注册（每天 09:00）");
 });

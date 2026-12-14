@@ -63,14 +63,6 @@ pub struct SiteSummary {
     pub last_attempt_at: Option<i64>,
     /// 最近一次尝试是否成功。
     pub last_ok: Option<bool>,
-    /// 系统兜底任务名（Windows 计划任务 / macOS launchd）。
-    pub system_task: Option<String>,
-    /// 系统兜底任务是否已注册。
-    pub system_task_registered: bool,
-    /// 系统兜底任务的频率描述。
-    pub system_task_frequency: Option<String>,
-    /// 系统兜底同步时的错误（注册失败等）。
-    pub system_task_error: Option<String>,
     /// 内置插件的登录态是否已填（HAR 模板恒为 `false`）。
     pub credential_ready: bool,
     /// 内置插件是否需要浏览器辅轨。
@@ -124,20 +116,6 @@ pub struct ResultView {
     pub ok: bool,
     pub reward_json: Option<String>,
     pub message: Option<String>,
-}
-
-/// 系统兜底同步的摘要。
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemSyncSummary {
-    /// 已注册的任务名。
-    pub registered: Vec<String>,
-    /// 已注销的任务名。
-    pub unregistered: Vec<String>,
-    /// 出错的站点（站点名 + 原因）。
-    pub errors: Vec<String>,
-    /// 当前平台是否支持。
-    pub supported: bool,
 }
 
 /// 导入一个 HAR 文件（**敏感值掩码**）。
@@ -360,23 +338,8 @@ pub fn checkin_set_schedule_of(
         .with_conn(|conn| checkin::upsert_site(conn, &updated))
         .map_err(|e| e.to_string())?;
 
-    // 同步系统兜底任务
-    let mut error = None;
-    let should_register = updated.enabled && updated.schedule.is_some();
-    if should_register {
-        let expr = updated.schedule.clone().unwrap_or_default();
-        if let Err(err) = crate::checkin::system::register(id, &expr) {
-            error = Some(err);
-        }
-    } else {
-        if let Err(err) = crate::checkin::system::unregister(id) {
-            error = Some(err);
-        }
-    }
-
-    let mut summary = summarize(state, &updated)?;
-    summary.system_task_error = error;
-    Ok(summary)
+    // 只落库，**不注册任何系统级调度对象**（2026-12-14 头头指令；02 §7.2.1 §4）。
+    summarize(state, &updated)
 }
 
 /// 立即执行一次（**忽略去重**）。
@@ -441,50 +404,6 @@ pub fn checkin_results_of(
             message: row.message,
         })
         .collect())
-}
-
-/// 同步系统兜底任务（按当前站点状态全量对齐）。
-///
-/// 启用且有 cron → 注册；停用 / 没 cron / 站点已删 → 注销。
-#[tauri::command]
-pub fn checkin_system_sync(state: State<'_, AppState>) -> Result<SystemSyncSummary, String> {
-    checkin_system_sync_of(&state)
-}
-
-/// 同步系统兜底任务（可测版本）。
-pub fn checkin_system_sync_of(state: &AppState) -> Result<SystemSyncSummary, String> {
-    let mut summary = SystemSyncSummary {
-        registered: Vec::new(),
-        unregistered: Vec::new(),
-        errors: Vec::new(),
-        supported: crate::checkin::system::SUPPORTED,
-    };
-    if !summary.supported {
-        summary
-            .errors
-            .push("当前平台没有系统兜底实现（只支持 Windows 计划任务 / macOS launchd）".to_string());
-        return Ok(summary);
-    }
-    let rows = state
-        .store
-        .with_conn(|conn| checkin::list_sites(conn))
-        .map_err(|e| e.to_string())?;
-    for row in &rows {
-        let expr = row.schedule.as_deref().map(str::trim).unwrap_or("");
-        if row.enabled && !expr.is_empty() {
-            match crate::checkin::system::register(&row.id, expr) {
-                Ok(task) => summary.registered.push(task.name),
-                Err(err) => summary.errors.push(format!("{}: {err}", row.name)),
-            }
-        } else {
-            match crate::checkin::system::unregister(&row.id) {
-                Ok(true) => summary.unregistered.push(crate::checkin::system::task_name(&row.id)),
-                Ok(false) => {}
-                Err(err) => summary.errors.push(format!("{}: {err}", row.name)),
-            }
-        }
-    }
-    Ok(summary)
 }
 
 // ────────────────────────────── 站点插件（T18） ──────────────────────────────
@@ -802,7 +721,6 @@ pub(crate) fn summarize(state: &AppState, row: &SiteRow) -> Result<SiteSummary, 
         .with_conn(|conn| crate::store::checkin::list_results(conn, Some(&row.id), 1))
         .ok()
         .and_then(|rows| rows.first().map(|row| row.ok));
-    let task = crate::checkin::system::query(&row.id).ok();
 
     // 内置插件的信息（HAR 模板没有这些）
     let plugin = crate::checkin::plugin::builtin(&row.plugin);
@@ -841,10 +759,6 @@ pub(crate) fn summarize(state: &AppState, row: &SiteRow) -> Result<SiteSummary, 
         next_run_at,
         last_attempt_at,
         last_ok,
-        system_task: task.as_ref().map(|task| task.name.clone()),
-        system_task_registered: task.as_ref().map(|task| task.registered).unwrap_or(false),
-        system_task_frequency: task.and_then(|task| task.frequency),
-        system_task_error: None,
         credential_ready,
         needs_sidecar: plugin.as_ref().map(|p| p.needs_sidecar()).unwrap_or(false),
         credential_hint: plugin.as_ref().map(|p| p.credential_hint().to_string()),

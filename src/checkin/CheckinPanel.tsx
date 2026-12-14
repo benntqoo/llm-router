@@ -22,7 +22,6 @@ import {
 } from "./plugin";
 import {
   describeCron,
-  describeSystemTask,
   formatClock,
   formatRelative,
   validateCron,
@@ -50,17 +49,16 @@ import type {
   SaveTemplateInput,
   SidecarHealth,
   SiteSummary,
-  SystemSyncSummary,
 } from "./types";
 
 /**
- * 签到站点面板（T15 HAR 导入与模板化 · T17 调度器与系统兜底 · T18 站点插件）。
+ * 签到站点面板（T15 HAR 导入与模板化 · T17 调度器 · T18 站点插件）。
  *
  * 三块：
  * 1. **内置站点插件**（T18）：ModelScope / MiniMax Code——**自带正确的断言**，
  *    用户只提供登录态；MiniMax Code 走**浏览器辅轨**（弹一次浏览器登录）；
  * 2. **站点调度**（T17）：给站点设 cron / 启用开关 / 立即执行一次 /
- *    同步系统兜底任务 + 看最近执行记录；
+ *    看最近执行记录（**不注册任何系统级调度对象**——2026-12-14 头头指令，02 §7.2.1 §4）；
  * 3. **导入向导**（T15）：**选 HAR 文件 → 选一条 entry → 标记变量 → 保存模板**。
  *
  * 密文边界（AGENT.md §5.3）：
@@ -87,7 +85,6 @@ export default function CheckinPanel() {
   // ── T17 调度 ──
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [results, setResults] = useState<ResultView[]>([]);
-  const [systemSummary, setSystemSummary] = useState<SystemSyncSummary | null>(null);
   const [busySite, setBusySite] = useState<string | null>(null);
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
   // ── T18 站点插件 ──
@@ -368,7 +365,7 @@ export default function CheckinPanel() {
     });
   }, []);
 
-  /** 保存 cron / 启用开关（两者一起提交，后端据此同步系统兜底任务）。 */
+  /** 保存 cron / 启用开关（两者一起提交；**只落库，不注册任何系统级调度对象**）。 */
   const saveSchedule = useCallback(
     async (site: SiteSummary, enabled: boolean) => {
       setError(null);
@@ -391,18 +388,12 @@ export default function CheckinPanel() {
           ...current,
           [site.id]: summary.schedule ?? "",
         }));
-        if (summary.systemTaskError) {
-          setError(`系统兜底任务没注册上：${summary.systemTaskError}`);
-        } else {
-          setNotice(
-            enabled && summary.schedule
-              ? `「${summary.name}」已按 ${describeCron(summary.schedule)} 调度` +
-                (summary.systemTaskRegistered
-                  ? "（系统兜底任务已注册，关掉应用也能签到）"
-                  : "（系统兜底任务没注册上——见下方提示）")
-              : `「${summary.name}」已停用`,
-          );
-        }
+        setNotice(
+          enabled && summary.schedule
+            ? `「${summary.name}」已按 ${describeCron(summary.schedule)} 调度` +
+              "（应用开着才会跑；关掉应用期间错过的，下次打开会补最近一次）"
+            : `「${summary.name}」已停用`,
+        );
       } catch (e) {
         setError(String(e));
       } finally {
@@ -435,29 +426,6 @@ export default function CheckinPanel() {
     },
     [refreshSites, refreshResults],
   );
-
-  /** 同步系统兜底任务（按当前站点状态全量对齐）。 */
-  const syncSystem = useCallback(async () => {
-    setError(null);
-    setNotice(null);
-    setBusy(true);
-    try {
-      const summary = await invoke<SystemSyncSummary>("checkin_system_sync");
-      setSystemSummary(summary);
-      if (summary.errors.length > 0) {
-        setError(`系统兜底同步有 ${summary.errors.length} 处失败：${summary.errors.join("；")}`);
-      } else {
-        setNotice(
-          `系统兜底已同步：注册 ${summary.registered.length} 个、注销 ${summary.unregistered.length} 个`,
-        );
-      }
-      await refreshSites();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }, [refreshSites]);
 
   const unmarkedSensitive = useMemo(() => {
     if (!selected) {
@@ -554,9 +522,10 @@ export default function CheckinPanel() {
       <h2>签到站点（T15 模板化 · T17 调度 · T18 站点插件）</h2>
       <p className="muted">
         内置站点插件自带<b>正确的断言</b>，用户只要提供登录态；
-        上半部分是调度（cron / 启用 / 立即执行 / 系统兜底），下半部分是 HAR 导入向导。
+        上半部分是调度（cron / 启用 / 立即执行），下半部分是 HAR 导入向导。
         调度口径见 02 §7.2.1：cron 写<b>经典 5 字段</b>（分 时 日 月 周），
-        按本地时区解释；应用关着期间漏掉的周期会自动补签。
+        按本地时区解释；<b>只在应用运行时调度</b>——应用关着期间漏掉的周期，
+        下次打开会补签<b>最近一次</b>（更早的不补）。
       </p>
 
       {error && <p className="error">{error}</p>}
@@ -713,14 +682,8 @@ export default function CheckinPanel() {
                     </div>
                     <div className="muted">{describeCron(draft)}</div>
                     <div className="muted">
-                      {describeSystemTask(
-                        site.systemTaskRegistered,
-                        site.systemTaskFrequency,
-                      )}
+                      仅在应用运行时调度；关掉应用期间错过的，下次打开会补最近一次
                     </div>
-                    {site.systemTaskError && (
-                      <div className="error">{site.systemTaskError}</div>
-                    )}
                   </td>
                   <td>
                     <label className="checkbox">
@@ -760,25 +723,6 @@ export default function CheckinPanel() {
             })}
           </tbody>
         </table>
-      )}
-
-      <div className="row-inline">
-        <button onClick={() => void syncSystem()} disabled={busy}>
-          同步系统兜底任务
-        </button>
-        <span className="muted">
-          应用关着也能签到：每个「启用 + 有 cron」的站点注册一个系统计划任务
-          （Windows 计划任务 / macOS launchd），触发时走同一套「该跑没跑」判定。
-        </span>
-      </div>
-      {systemSummary && (
-        <p className="muted">
-          上次同步：注册 {systemSummary.registered.length} 个
-          {systemSummary.registered.map((name) => `（${name}）`).join("")} ·
-          注销 {systemSummary.unregistered.length} 个
-          {systemSummary.errors.length > 0 &&
-            ` · 出错 ${systemSummary.errors.length} 处：${systemSummary.errors.join("；")}`}
-        </p>
       )}
 
       {results.length > 0 && (

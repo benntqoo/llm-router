@@ -1,13 +1,14 @@
-//! T17 调度器 + 系统兜底 —— 端到端验收测试（mock 上游 + 真机 Windows 计划任务）。
+//! T17 调度器 —— 端到端验收测试（mock 上游）。
 //!
-//! 验收判据（03 §2 T17）：「cron 调度、Windows 计划任务/launchd 注册、错过补签。
-//! 验收：**关闭应用后计划任务仍触发并补签**」。
+//! 验收判据（03 §2 T17，2026-12-14 修订）：「cron 调度、错过补签」。
+//! 验收：**应用重新启动时补上错过的那次签到**。
+//!
+//! **不再覆盖 Windows 计划任务**（2026-12-14 头头指令：应用不注册任何系统级调度对象；
+//! 02 §7.2.1 §4）。原「注册 → 查询 → 注销」的真机用例已删。
 //!
 //! 覆盖：
 //! - **cron 调度 + 去重**：该跑的站点跑一次；**同一应触发周期再跑会被跳过**（上游只收到一次请求）；
-//! - **错过补签**：站点该跑但应用关着 → 重新判定时仍然"该跑" → 补上；
-//! - **Windows 系统兜底**：真机注册一个计划任务 → 查得到 → 动作里带 `--checkin-once`
-//!   → 注销后查不到（这是"应用关着也能被唤起"的落地方式）。
+//! - **错过补签**：站点该跑但应用关着 → 重新判定时仍然"该跑" → 补上。
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -19,7 +20,6 @@ use axum::Router;
 use llm_router_lib::checkin::har::{MarkedVariable, SiteTemplate, VarTarget};
 use llm_router_lib::checkin::replay::ReplayEngine;
 use llm_router_lib::checkin::scheduler;
-use llm_router_lib::checkin::system;
 use llm_router_lib::commands::checkin::{checkin_save_template_of, SaveTemplateInput};
 use llm_router_lib::gateway::circuit::CircuitBreaker;
 use llm_router_lib::gateway::circuit_store::StoreCircuitPersistence;
@@ -243,67 +243,4 @@ async fn single_site_selection_limits_the_run() {
     .await;
     assert!(runs.is_empty());
     assert_eq!(mock.hits.load(Ordering::SeqCst), 0);
-}
-
-#[cfg(target_os = "windows")]
-#[test]
-fn windows_scheduled_task_is_registered_queried_and_removed() {
-    // **真机**：Windows 计划任务（系统兜底）——注册 → 查得到 → 动作带 `--checkin-once` → 注销
-    let site_id = format!("site_t17_test_{}", std::process::id());
-    let _ = system::unregister(&site_id);
-
-    let task = system::register(&site_id, "0 9 * * *").expect("注册计划任务应成功");
-    assert!(task.registered);
-    assert_eq!(task.name, format!("LLM Router Checkin - {site_id}"));
-    assert!(
-        task.frequency.as_deref().unwrap_or_default().contains("每天 09:00"),
-        "频率描述：{:?}",
-        task.frequency
-    );
-
-    // 查得到
-    let status = system::query(&site_id).expect("查询应成功");
-    assert!(status.registered, "注册后应查得到");
-
-    // 动作串里必须带 `--checkin-once --site <id>`（这才是"应用关着也能被唤起"的落地方式）
-    let action = system::action_for(&site_id).expect("动作串");
-    assert!(action.contains("--checkin-once"), "{action}");
-    assert!(action.contains(site_id.as_str()), "{action}");
-    assert!(action.contains("llm-router"), "{action}");
-
-    // 列表里能看到
-    let names = system::list().expect("列任务失败");
-    assert!(
-        names.iter().any(|name| name == &task.name),
-        "任务应出现在列表里：{names:?}"
-    );
-
-    // 注销
-    assert!(system::unregister(&site_id).expect("注销应成功"));
-    let status = system::query(&site_id).expect("查询应成功");
-    assert!(!status.registered, "注销后应查不到");
-    // 再注销一次不算错误
-    assert!(!system::unregister(&site_id).expect("重复注销应不算错"));
-}
-
-#[cfg(target_os = "windows")]
-#[test]
-fn scheduled_task_frequency_maps_cron_shapes() {
-    let site_id = format!("site_t17_shape_{}", std::process::id());
-    let _ = system::unregister(&site_id);
-    // 每 15 分钟
-    let task = system::register(&site_id, "*/15 * * * *").expect("注册应成功");
-    assert!(
-        task.frequency.as_deref().unwrap_or_default().contains("每 15 分钟"),
-        "{:?}",
-        task.frequency
-    );
-    // 未识别的表达式 → 退回每天一次（宁可多跑不可漏跑）
-    let task = system::register(&site_id, "0 9 1 11 *").expect("注册应成功");
-    assert!(
-        task.frequency.as_deref().unwrap_or_default().contains("每天 09:00"),
-        "{:?}",
-        task.frequency
-    );
-    let _ = system::unregister(&site_id);
 }

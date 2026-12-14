@@ -4,17 +4,15 @@
 //!
 //! ```text
 //! setup   <har> <site_name>        导入 HAR → 建站点模板（T15 链路），打印站点 id
-//! seed    <site_id> <cron>         直接写 cron + enabled=1（**不碰系统兜底任务**）
-//! status  <site_id>                看站点状态 / 系统兜底任务 / 最近执行结果
-//! cleanup <site_id>                删站点 + 注销系统兜底任务
+//! seed    <site_id> <cron>         直接写 cron + enabled=1
+//! status  <site_id>                看站点状态 / 最近执行结果
+//! cleanup <site_id>                删站点
 //! ```
 //!
-//! **库与保险库路径**取 `LLMR_STORE_PATH` / `LLMR_VAULT_PATH`；不给就用应用默认路径
-//! （真机验收要用默认路径——**系统计划任务是独立进程，拿不到当前进程的环境变量**）。
+//! **库与保险库路径**取 `LLMR_STORE_PATH` / `LLMR_VAULT_PATH`；不给就用应用默认路径。
 //!
-//! `seed` 刻意**不注册系统兜底任务**：验收工具自己的 exe 不是应用 exe，
-//! 注册出来的计划任务动作会指向错误的可执行文件（补签测试只需要"到点该跑"，
-//! 不需要任务真的触发）。
+//! **本工具不碰任何系统级调度对象**（2026-12-14 头头指令：应用不注册 Windows 计划任务 /
+//! macOS launchd）——`seed` 只写库里的 cron + enabled，由应用自己的每分钟 tick 驱动。
 
 use std::sync::{Arc, RwLock};
 
@@ -77,15 +75,6 @@ fn print_status(state: &AppState, site_id: &str) -> Result<(), Box<dyn std::erro
             );
         }
     }
-    let task = llm_router_lib::checkin::system::query(&row.id);
-    match &task {
-        Ok(task) => println!(
-            "  系统兜底   = {}（已注册：{}）",
-            task.name, task.registered
-        ),
-        Err(err) => println!("  系统兜底   = 查询失败：{err}"),
-    }
-    println!("  系统兜底任务清单 = {:?}", llm_router_lib::checkin::system::list()?);
     let rows = state
         .store
         .with_conn(|conn| checkin::list_results(conn, Some(&row.id), 20))?;
@@ -153,19 +142,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 summary.enabled
             );
         }
-        "register" => {
-            // 直接调 `system::register`（真机复现注册失败用；动作里的 exe 是**本工具**的）
-            let site_id = args.get(2).ok_or("用法：register <site_id> <cron>")?.clone();
-            let cron = args.get(3).ok_or("用法：register <site_id> <cron>")?.clone();
-            println!("action = {:?}", llm_router_lib::checkin::system::action_for(&site_id));
-            match llm_router_lib::checkin::system::register(&site_id, &cron) {
-                Ok(task) => println!("注册成功：{:?}", task),
-                Err(err) => {
-                    println!("注册失败：{err}");
-                    println!("原始字节：{:?}", err.as_bytes());
-                }
-            }
-        }
         "seed" => {            let site_id = args.get(2).ok_or("用法：seed <site_id> <cron>")?.clone();
             let cron = args.get(3).ok_or("用法：seed <site_id> <cron>")?.clone();
             let mut row = state
@@ -177,7 +153,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             state
                 .store
                 .with_conn(|conn| checkin::upsert_site(conn, &row))?;
-            println!("已写 cron={cron} enabled=1（**未注册系统兜底任务**）");
+            println!("已写 cron={cron} enabled=1（**不注册任何系统级调度对象**）");
         }
         "status" => {
             let site_id = args.get(2).ok_or("用法：status <site_id>")?;
@@ -186,8 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cleanup" => {
             let site_id = args.get(2).ok_or("用法：cleanup <site_id>")?.clone();
             let removed = checkin_delete_site_of(&state, &site_id)?;
-            let task = llm_router_lib::checkin::system::unregister(&site_id)?;
-            println!("站点已删：{removed}；系统兜底任务已注销：{task}");
+            println!("站点已删：{removed}");
         }
         "tidy" => {
             // 清掉验收痕迹：签到站点 / 结果 / 验收专用渠道（credential 靠 ON DELETE CASCADE 连带清）

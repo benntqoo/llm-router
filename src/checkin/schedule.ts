@@ -299,16 +299,3 @@ export function formatRelative(
   }
   return `${Math.floor(abs / 86400)} 天${suffix}`;
 }
-
-/** 系统兜底任务的一行说明。 */
-export function describeSystemTask(
-  registered: boolean,
-  frequency: string | null,
-): string {
-  if (!registered) {
-    return "系统兜底：未注册";
-  }
-  return frequency
-    ? `系统兜底：已注册（${frequency}）`
-    : "系统兜底：已注册";
-}
