@@ -1131,7 +1131,7 @@ pi 默认工具是 `read` / `bash` / `edit` / `write`；**流式**下的 `delta.
 ### 7.2 调度与通知
 
 - 应用内：tokio 定时器（cron 语义，`cron` crate）。
-- 系统兜底：Windows 计划任务 / macOS launchd 注册保底触发（应用未运行时），唤起后补签。
+- **不使用系统级兜底**（Windows 计划任务 / macOS launchd）：**不注册任何系统对象**（2026-12-14 头头指令，见 §7.2.1 §4）。
 - 结果写 `checkin_result`；获得积分回写 `account.quota_json`（签到与额度池同源——本项目的差异化点）。
 - 通知：系统通知 + 可选 webhook（企微/飞书/Telegram）。
 
@@ -1152,24 +1152,45 @@ pi 默认工具是 `read` / `bash` / `edit` / `write`；**流式**下的 `delta.
 
 **3. 错过补签**
 
-- **应用启动**与**系统计划任务唤起**时做**同一套判定** → 关应用期间漏掉的周期自动补上（判据：「关闭应用后计划任务仍触发并补签」）。
+- **应用启动**与**每分钟 tick**时做**同一套判定** → 关应用期间漏掉的周期，**下次打开应用时自动补上**。
 - 新导入的站点 `enabled = 0` → 不跑；用户**启用**后第一个 tick 会跑一次（此时 `last_attempt` 为空）。
 - **不因失败而立刻重试**：同一应触发周期只跑一次；下次周期自然重试。要立刻再试用「立即执行一次」。
+- **补签只覆盖最近一个应触发周期**（判定基于 `due_at` = 最近一次应触发时刻）→ 关应用超过一个周期，
+  更早的漏签**不补**。
 
-**4. 系统兜底任务**
+**4. 不使用系统级兜底任务（2026-12-14 头头指令）**
 
-- **Windows**：每个「启用且有 cron」的站点注册**一个**计划任务，任务名 `LLM Router Checkin - <site_id>`（**连字符**，与代码 `system::TASK_PREFIX` 一致），动作 = `"<exe>" --checkin-once --site <site_id>`。
-  - cron → 计划任务频率映射：分钟字段固定 + 小时 `*` → `/sc hourly`；分钟字段 `*/N` → `/sc minute /mo N`；**分钟字段 `*` → `/sc minute /mo 1`（每分钟）**；固定时分 → `/sc daily`；带星期 → `/sc weekly /d MON,TUE,…`；其余表达式 → **退回每天一次**（宁可多跑，不可漏跑）。
-- **macOS**：`~/Library/LaunchAgents/com.llmrouter.checkin.<site>.plist`（`StartCalendarInterval`；`*/N` 分钟用 `StartInterval = N×60`）。
-- **注册时机**：站点**启用**或 **cron 变更**时同步注册；**停用或删除**时注销。注册/注销/查询走系统命令（Windows `schtasks`、macOS `launchctl`）。
-- **「任务不存在」= 已注销**：注销走**先查后删**（`/query` 判存在 → 不在就直接返回"已注销"），**不靠错误文案匹配**——`schtasks` 的报错文案随系统语言变（英文系统 "ERROR: The system cannot find the file specified." / 中文系统 "错误: 系统找不到指定的文件。"），按字符串匹配必然漏判。
-- **错误文案按系统 OEM 代码页解码**：`schtasks` 在**无控制台的 GUI 进程**里按 OEM 代码页输出（中文 Windows = GBK/936），直接按 UTF-8 解会出乱码；解码顺序 UTF-8 → UTF-16LE → OEM 代码页 → 有损兜底。
-- **CLI 入口**：`llm-router.exe --checkin-once [--site <id>]` → **不起 UI、不起网关**，跑完补签判定后退出——这正是计划任务/launchd 唤起后的执行方式。
+**结论**：本项目**不注册任何系统级调度对象** —— 不建 Windows 计划任务、不写 macOS launchd agent、
+不改用户的任务计划程序。
+
+**理由**：注册系统对象属于**擅自修改用户操作系统环境**（用户在「任务计划程序」里能看见、能删、
+也会与自己的任务混在一起），侵入性过强。头头 2026-12-14 指令：
+「应用没有启动时不能使用 windows 计划任务，这样侵入式调用很影响用户环境」。
+
+**取舍**：
+- ✅ **「补签」语义完整保留** —— 判定逻辑与落库去重一个字没动，只是**触发者**从
+  「系统定时唤起」变成「用户打开应用」；
+- ✅ 少注册一个 IPC、少 4 个返回字段、少 1 个 UI 按钮，代码**净减少约 960 行**（`git diff --stat` 代码部分 11 个文件、+39 / −1001）；
+- ❌ **用户不开应用 → 该签的周期就漏了**（下次打开会补最近一个周期，更早的不补）；
+  这是**已知并被接受的代价**（头头 2026-12-14 拍板：接受，不做替代）。
+
+**移除清单**（2026-12-14 落地）：`checkin::system` 整模块（Windows `schtasks` + macOS `launchd`
++ 其它平台 stub）、`checkin_system_sync` IPC、`SiteSummary` 的 4 个 `systemTask*` 字段、
+UI 的「同步系统兜底任务」按钮与「系统兜底：已注册」字样、`CronShape` 频率映射枚举
+（它只为计划任务映射而存在）、2 个真机计划任务 e2e 用例。
+
+**保留**：`llm-router.exe --checkin-once [--site <id>]` —— **通用一次性执行入口**，
+**不注册任何系统对象**（零侵入），用户可手动跑补签，e2e 与「立即执行一次」共用同一套判定。
+
+> **历史**：T17 曾落地过系统兜底（每个站点一个计划任务），并在真机实证过「关闭应用也能签到」。
+> 该能力**已于 2026-12-14 按头头指令移除**；相关代码与 IPC 已删净，**不会再被重新注册**。
+> 当时的实证留档 `docs/reviews/T17-scheduler-and-system-fallback.md` 保留原样（历史事实不改写）。
 
 **5. 边界**
 
 - 本卡**不含**：通知（T19）、积分回写（`account.quota_json`，T18）、浏览器自动化辅轨（02 §7.1 辅轨）、多用户/云同步。
 - **调度层不重试**：T16 引擎一次一打；失败只落 `checkin_result`，由下个应触发周期再试。
+- **不再有任何跨进程/跨平台的自启动路径**（无计划任务、无 launchd、无开机自启）→ 签到只在应用运行时发生。
 
 ### 7.3 合规边界
 
@@ -2007,3 +2028,4 @@ python scripts/security_check.py `
 | v0.42 | 2026-11-29 | **T29 缓存写入分档计价（通用两档写价；账本 #25）**：① **新增 §8.3.2「缓存写入分档计价」** —— Kimi K3 官方把缓存写入按 TTL 分两档单列计费（`5m` = 输入价、`1h` = **2× 输入价**），价目表加 `cache_write_5m_per_1m` / `cache_write_1h_per_1m` **两列**（**通用两档，不绑死 Kimi**）；② **两列的空值语义与既有三列不同** —— **`NULL` = 未配置 → 该档按输入价计**（沿用旧口径、**保证迁移前后历史成本不变**）、**`0` = 显式免费**、`> 0` = 该档单价（既有三列仍是 `NULL ≡ 0 = 不计费`）—— 若把 `NULL` 当 0，**没配写档的厂商缓存写入会变成免费**（成本被低估）且迁移会改掉历史数字；③ **换算公式改写** —— 可计费输入要**扣掉写入**（`prompt_tokens - cache_read - (写入是否已含在 prompt_tokens ? 写入总数 : 0)`），否则写入 token 被算两次；**「是否已含」按来源字段判定、不做 provider 特判**（OpenAI/Kimi 风格的 `prompt_tokens_details.cache_write_tokens` → 已含 → 扣；Anthropic 风格的 `cache_creation_input_tokens` → 不含 → 不扣），用显式标记 `cache_write_in_prompt` 承载（**v2 接 Anthropic 时不必重写公式**）；④ **TTL 档来源优先级** —— **上游响应头 `Msh-Usage-Cache-Write-Tokens-5m/1h` 优先** → **入站 `prompt_cache_options.ttl` 兜底** → 都缺按 **`5m`**（官方默认）；两档之和恒等于写入总数；⑤ **历史行迁移语义** —— 老行只有一个写入总数、无 TTL 拆分 → **一律归 `5m` 档**（写入价 = 输入价 = 老口径）→ **迁移前后 `cost_micros` 逐行不变**，历史行不重算、账目连续；⑥ **采集缺口一并补上** —— 网关原先只认 Anthropic 的 `cache_creation_input_tokens`（Kimi 的字段采不到），T29 起**同时**解析 OpenAI/Kimi 风格字段；⑦ **迁移 v10** —— `price` 加两列 + `usage_log` 加三列（`cache_write_5m_tokens` / `cache_write_1h_tokens` / `cache_write_in_prompt`）+ 老行归 5m + 补播 Kimi 三行写价（**不覆盖用户改过的价**）；⑧ **前端同步** —— T28 的价目表面板加两列（可填可存、存后回执「已重算 N 行历史成本」）；**方案来自头头预先裁决**（提案 `docs/reviews/proposal-kimi-cache-write-pricing.md` §8 Q2「通用两档写价」，**不重复裁决**） |
 
 | v0.43 | 2026-11-30 | **真实 Kimi 上游实证（账本 #27；T29 采集链路在真上游上验证）**：Kimi 官方国内站 `api.moonshot.cn` + 模型 `kimi-k3.1-pro` + **真网关**，五条真实请求逐笔对账（留档 `docs/reviews/T27-kimi-real-upstream.md`）：① **写价响应头真实存在、头名全小写** —— `msh-usage-cache-write-tokens-5m: 768` / `msh-usage-cache-write-tokens-1h: 0`（1h 档请求则相反）→ §8.3.2 补一句「**头名一律用小写查**」（`http::HeaderMap` 内部小写存储；写成大写会**静默取不到** → 金额仍对但失去「响应头优先」的权威性）；② `usage.prompt_tokens_details.cache_write_tokens` **字段名与官方文档一字不差**，值与响应头**逐笔一致**；③ **客户端显式传 `prompt_cache_options.ttl="1h"` 真产生 1h 档写入** —— 落库 `cache_write_1h_tokens=768` / `cache_write_in_prompt=1`，成本按 **26 元/百万**（2× 输入价）计 = 38 914 micros，**与独立手算逐笔一致**（若错落 5m 档会少 9 984 = 768×13）→ **分档计价在真实上游上成立**；④ **写入扣减防双计成立** —— 可计费输入 = `prompt_tokens − 缓存命中 − 已含在 prompt 里的写入`，五条真实请求的 `cost_micros` 全部手算一致；⑤ 记「上游还有第三个缓存头 `msh-context-cache-token-saved`（命中侧）→ **不采集**（与 `usage.prompt_tokens_details.cached_tokens` 冗余，不影响成本）」；⑥ 记「免费组 `msh-gid: free` 有速率限制：连续两次请求会 429（冷却 60 s）→ 网关分类 `rate_limit_error` + 落一行 token 全 0 的 error 行（既有口径，未改）」；⑦ 记「**验 1h 档必须用不同前缀** —— 同一内容第二次请求会命中还没过期的 5m 缓存 → `cache_write=0`、两档都 0（看着像『1h 没生效』，其实是『压根没写入』）」；⑧ **本轮零产品代码改动**（只改文档口径）—— T29 的实现无需返工；留档 `docs/reviews/T27-kimi-real-upstream.md` |
+| v0.44 | 2026-12-14 | **去掉系统级兜底任务（头头指令；账本 #21 / #19 闭环）**：① **头头指令**「应用没有启动时不能使用 windows 计划任务，这样侵入式调用很影响用户环境」→ **本项目不再注册任何系统级调度对象**（不建 Windows 计划任务、不写 macOS launchd agent、不改用户的任务计划程序）；② **§7.2 改写**（「系统兜底」那条删除 → 写明「不使用系统级兜底」）+ **§7.2.1 §3「错过补签」改写**（「应用启动 + 系统计划任务唤起」两处 → **「应用启动 + 每分钟 tick」两处**，补签语义**完整保留**，只是触发者从「系统定时唤起」变成「用户打开应用」）+ **§7.2.1 §4 整节改写为「不使用系统级兜底任务」**（含理由 / 取舍 / 移除清单 / 保留 `--checkin-once` CLI 的理由）+ **§7.2.1 §5 边界补一条**「不再有任何跨进程/跨平台的自启动路径」；③ **取舍已知并被接受** —— **用户不开应用 → 该签的周期就漏了**（下次打开补最近一个周期，更早的不补）；头头 2026-12-14 拍板「接受，不做替代」（若以后需要「不开应用也签到」，建议走**应用自启动 + 常驻**，而不是让应用去改用户的任务计划程序）；④ **移除清单** —— `checkin::system` 整模块（Windows `schtasks` + macOS `launchd` + stub，约 450 行）、`checkin_system_sync` IPC、`SiteSummary` 的 4 个 `systemTask*` 字段、UI 的「同步系统兜底任务」按钮与「系统兜底：已注册」字样、`CronShape` 频率映射枚举（它只为计划任务映射而存在）、2 个真机计划任务 e2e 用例 → **代码净减少约 960 行**；⑤ **保留 `--checkin-once` CLI**（通用一次性入口，**不注册任何系统对象** → 零侵入；用户可手动跑补签，e2e 与「立即执行一次」共用同一套判定）；⑥ **已执行的止损**：本机两个 `LLM Router Checkin - *` 计划任务已 `schtasks /delete /f` 注销（复核 = 0 个）—— 但**代码仍会重新注册**，故必须配套改码（否则止损会被回滚）；⑦ **连带闭环** 账本 **#21**（🔴→✅，本次即拍板）、**#19**（🟡→✅，macOS launchd 分支随机制一并消失，无从验）与 **#20**（🟡→✅，「计划任务默认仅当用户登录时运行」这条待办随「不再注册任何系统对象」整体作废 → 没有计划任务可配触发器）；T17 当年的真机实证留档**保留原样**（历史事实不改写）；留档 `docs/reviews/T17-drop-system-scheduled-task.md`、提案 `docs/reviews/proposal-drop-system-scheduled-task.md` |
